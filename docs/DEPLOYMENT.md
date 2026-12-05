@@ -126,23 +126,15 @@ gcloud run deploy $SERVICE_NAME \
   --platform managed \
   --region $REGION \
   --allow-unauthenticated \
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=$PROJECT_ID" \
-  --set-env-vars "PRODUCTION=1" \
-  --set-env-vars "FIRESTORE_DATABASE_ID=your-database-id" \
-  --set-env-vars "ADMIN_EMAIL=admin@example.com" \
-  --set-env-vars "FROM_EMAIL=your-gmail@gmail.com" \
-  --set-env-vars "OAUTH_CLIENT_ID_KEY_NAME=oauth-client-id" \
-  --set-env-vars "OAUTH_CLIENT_SECRET_KEY_NAME=oauth-client-secret" \
-  --set-env-vars "SIGNING_SECRET_KEY_NAME=signing-secret" \
-  --set-env-vars "FIRESTORE_PRIVATE_KEY_ID_KEY_NAME=firestore-key-id" \
-  --set-env-vars "FIRESTORE_PRIVATE_KEY_KEY_NAME=firestore-key" \
-  --set-env-vars "GEMINI_API_KEY_NAME=gemini-api-key" \
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=$PROJECT_ID,PRODUCTION=1,FIRESTORE_DATABASE_ID=your-database-id,ADMIN_EMAIL=admin@example.com,FROM_EMAIL=your-gmail@gmail.com,OAUTH_CLIENT_ID_KEY_NAME=oauth-client-id,OAUTH_CLIENT_SECRET_KEY_NAME=oauth-client-secret,SIGNING_SECRET_KEY_NAME=signing-secret,FIRESTORE_PRIVATE_KEY_ID_KEY_NAME=firestore-key-id,FIRESTORE_PRIVATE_KEY_KEY_NAME=firestore-key,SERVICE_ACCOUNT_EMAIL=sa@your-project.iam.gserviceaccount.com,FIRESTORE_CLIENT_ID=123456789,GOOGLE_GENAI_USE_VERTEXAI=True" \
   --memory 2Gi \
   --cpu 2 \
   --timeout 300 \
   --max-instances 10 \
   --min-instances 0
 ```
+
+> **Warning:** `--set-env-vars` (and `--env-vars-file`) *replace the entire environment* of the new revision. Pass every variable in a single `--set-env-vars` (repeating the flag does not accumulate). For later redeploys that only change the image, omit env flags entirely or use `--update-env-vars KEY=VALUE` to change individual variables. A revision missing `ADMIN_EMAIL` and the other variables exits at startup, and Cloud Run reports it as "failed to start and listen on the port defined by PORT=8080".
 
 or if you have the env.yaml file then use 
 ```bash
