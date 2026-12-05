@@ -489,6 +489,22 @@ class CoursePromptResponse(BaseModel):
 
 class UpdateGlobalConfigRequest(BaseModel):
     semaphore_limit: Optional[int] = None
+    # {role_or_alias: [model_id, ...]} — see model_registry.py. Roles used by
+    # the agents: tutor, instructor, scoring, utility. Other keys act as
+    # aliases a course's ai_model can refer to.
+    model_registry: Optional[Dict[str, List[str]]] = None
+
+    @field_validator('model_registry')
+    @classmethod
+    def validate_model_registry(cls, v):
+        if v is None:
+            return v
+        for key, chain in v.items():
+            if not key.strip():
+                raise ValueError('model_registry keys must be non-empty')
+            if not chain or not all(isinstance(m, str) and m.strip() for m in chain):
+                raise ValueError(f'model_registry[{key!r}] must be a non-empty list of model IDs')
+        return {k.strip(): [m.strip() for m in c] for k, c in v.items()}
 
     @field_validator('semaphore_limit')
     @classmethod

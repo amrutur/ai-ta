@@ -28,6 +28,7 @@ from fastapi import HTTPException
 
 
 import agent
+import model_registry
 
 
 # --- Logging Configuration ---
@@ -326,13 +327,16 @@ def get_runner(agent_type: str, courses: dict | None = None,
     stored under ``courses/{course_handle}/...`` in Firestore.
     """
     # Resolve model, prompt override, and course identity from the cache.
-    model = agent.DEFAULT_MODEL
+    # The course's ai_model (a model ID or registry alias) is only a
+    # preference: model_registry puts it first in the role's fallback chain
+    # and skips it if it is currently known to be unavailable.
+    preferred_model = None
     instruction = None
     course_name = ""
     course_topics = ""
     if courses and course_handle and course_handle in courses:
         course_data = courses[course_handle]
-        model = course_data.get('ai_model') or agent.DEFAULT_MODEL
+        preferred_model = course_data.get('ai_model') or None
         prompt_key = _PROMPT_KEYS.get(agent_type)
         if prompt_key:
             instruction = course_data.get(prompt_key) or None
@@ -344,6 +348,8 @@ def get_runner(agent_type: str, courses: dict | None = None,
         if agent_type not in _SESSION_COLLECTION_NAMES:
             raise ValueError(f"Unknown agent type: {agent_type}")
         session_svc = get_session_service(agent_type, course_handle or "")
+        model = model_registry.primary_model(
+            model_registry.role_for_agent_type(agent_type), preferred_model)
         ag = agent.create_agent(
             agent_type, model, instruction=instruction,
             course_handle=course_handle,
@@ -372,6 +378,11 @@ def invalidate_course_runners(course_handle: str):
         for cache_key in list(agent._agent_cache.keys()):
             if cache_key[0] == agent_type and cache_key[2] == course_handle:
                 agent._agent_cache.pop(cache_key, None)
+
+def invalidate_all_runners():
+    """Drop every cached runner and agent (e.g. after a model registry change)."""
+    _runner_cache.clear()
+    agent._agent_cache.clear()
 
 # Pre-populate cache with default runners (course_handle=None → defaults)
 runner_instructor = get_runner("instructor")

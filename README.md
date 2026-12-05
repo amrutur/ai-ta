@@ -42,6 +42,7 @@ firestore/
 │       ├── isactive_tutor (feature flag — tutoring toggle)
 │       ├── student_rate_limit, student_rate_limit_window (per-student rate limiting)
 │       ├── ai_model, instructor_assist_prompt, student_assist_prompt, scoring_assist_prompt (course-specific AI config)
+│       │     (ai_model is a preference: a model ID or a registry alias; see "Model registry")
 │       │
 │       ├── Notebooks/ (subcollection — rubrics & instructor content)
 │       │   └── {notebook_id}/
@@ -506,7 +507,8 @@ The API supports two authentication methods:
 | Endpoint | Method | Request Model | Description |
 |----------|--------|---------------|-------------|
 | `/create_course` | POST | `CreateCourseRequest` | Create a new course on the platform |
-| `/update_global_config` | POST | `UpdateGlobalConfigRequest` | Update global server config (e.g., concurrency semaphore limit) |
+| `/update_global_config` | POST | `UpdateGlobalConfigRequest` | Update global server config: concurrency `semaphore_limit`, and `model_registry` (models are probed before saving) |
+| `/model_status` | GET | `?probe=true` | Effective model registry, models currently marked unavailable, per-course `ai_model`; optionally probes every model live |
 
 ### Diagnostics & UI
 
@@ -652,7 +654,26 @@ ai-ta/
 
 ### AI Agents
 
-The system ships four agent types built on Google ADK. Each agent's instruction is a **template** with `<<course_name>>` and `<<course_topics>>` placeholders that get filled at runtime from the course doc. The default templates live in [src/agent.py](src/agent.py); per-course overrides can be set with `POST /update_course_prompt` and viewed via `GET /course_prompt` (or the dashboard's "Agent prompts" section). The AI model defaults to `gemini-2.5-pro` and is configurable per course (`ai_model` field on the course doc, settable via the dashboard's "Update course config").
+The system ships four agent types built on Google ADK. Each agent's instruction is a **template** with `<<course_name>>` and `<<course_topics>>` placeholders that get filled at runtime from the course doc. The default templates live in [src/agent.py](src/agent.py); per-course overrides can be set with `POST /update_course_prompt` and viewed via `GET /course_prompt` (or the dashboard's "Agent prompts" section). Which LLM each agent uses is decided by the **model registry** (below).
+
+#### Model registry
+
+Agents ask for a *role*, not a model ID. [src/model_registry.py](src/model_registry.py) maps each role to an ordered fallback chain:
+
+| Role | Used by | Default chain |
+|---|---|---|
+| `tutor` | `student` agent | `gemini-3.5-flash` → `gemini-3-flash-preview` |
+| `instructor` | `instructor` agent | `gemini-3.1-pro-preview` → `gemini-3.5-flash` → `gemini-3-flash-preview` |
+| `scoring` | `scoring_qa`, `scoring_report` | same as `instructor` |
+| `utility` | PDF author extraction | `gemini-3.5-flash-lite` → `gemini-3.5-flash` → `gemini-3-flash-preview` |
+
+Three layers, later wins:
+
+1. **Code defaults** (`DEFAULT_CHAINS`), owned by developers.
+2. **Platform overrides** in Firestore `platform/config.model_registry`, owned by the platform operator and set with `POST /update_global_config` `{"model_registry": {"tutor": ["model-a", "model-b"], "premium": ["model-x"]}}`. Every listed model is probed before saving. Keys that aren't roles act as aliases.
+3. **Per-course `ai_model`**, owned by the instructor. It can be a model ID or an alias, and is tried first, with the role's chain as fallback. Unknown model IDs are probed and rejected if unavailable.
+
+At runtime, a model that returns `NOT_FOUND`/`PERMISSION_DENIED` is marked unavailable for 30 minutes, the request is retried on the next model in the chain, and the admin is emailed once per model. Students see a plain "temporarily unavailable" message, never the raw provider error. `GET /model_status?probe=true` shows the current state. Embedding models (RAG) are intentionally not managed by the registry, because an index is tied to the model that built it.
 
 1. **Instructor Assistant Agent** (`instructor`)
    Helps instructors with content review, question creation, rubric checking, and rubric answer generation.

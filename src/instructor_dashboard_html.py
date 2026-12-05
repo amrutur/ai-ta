@@ -442,7 +442,7 @@ const SERVICES = [
        hint: 'e.g. "Embedded Systems Design (E1-254)"'},
       {name: 'course_topics', label: 'Course topics (filled into agent prompts)', type: 'textarea',
        hint: 'A short paragraph the agents can reason about — what the course covers, key concepts, languages/tools.'},
-      {name: 'model', label: 'AI model (e.g. gemini-2.5-pro)', type: 'text'},
+      {name: 'model', label: 'AI model: registry alias (tutor, scoring, ...) or model ID; empty = platform default', type: 'text'},
       {name: 'isactive_tutor', label: 'Tutor active?', type: 'select',
        options: [{value: '', label: '— no change —'}, {value: 'true', label: 'true'}, {value: 'false', label: 'false'}]},
       {name: 'student_rate_limit', label: 'Per-student rate limit (0 to disable)', type: 'number'},
