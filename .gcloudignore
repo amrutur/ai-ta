@@ -16,6 +16,7 @@ __pycache__/
 tests/
 test_*.py
 *.md
+!packages/*/README.md
 .DS_Store
 Thumbs.db
 .dockerignore

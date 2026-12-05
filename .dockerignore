@@ -28,6 +28,7 @@ app.log
 # Documentation
 README.md
 *.md
+!packages/*/README.md
 
 # Test files
 tests/

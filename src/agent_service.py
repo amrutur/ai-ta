@@ -284,7 +284,7 @@ async def score_question(question: str, answer: str, rubric: str, runner: Runner
     except Exception as e:
         logging.error(f"Error in score_question: {e}")
         status = 503 if isinstance(e, model_registry.ModelUnavailableError) else 500
-        raise HTTPException(status_code=status, detail=f"Scoring failed: {public_error_message(e)}")
+        raise HTTPException(status_code=status, detail=f"Scoring failed: {public_error_message(e)}") from e
 
     if not response_text:
         raise HTTPException(status_code=500, detail="Agent failed to generate response")
@@ -389,7 +389,7 @@ async def score_pdf_submission(
     except Exception as e:
         logging.error(f"Error in score_pdf_submission: {e}")
         status = 503 if isinstance(e, model_registry.ModelUnavailableError) else 500
-        raise HTTPException(status_code=status, detail=f"PDF scoring failed: {public_error_message(e)}")
+        raise HTTPException(status_code=status, detail=f"PDF scoring failed: {public_error_message(e)}") from e
 
     if not response_text:
         raise HTTPException(status_code=500, detail="Scoring agent returned no response for PDF.")

@@ -5,6 +5,7 @@ WORKDIR /app
 
 # Copy requirements and install dependencies
 COPY requirements.txt .
+COPY packages/ packages/
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy your agent code
