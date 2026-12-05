@@ -195,7 +195,9 @@ else:
 
 # v2 API (docs/v2/ARCHITECTURE.md). Opt-in until the v2 clients ship.
 if os.environ.get("ENABLE_V2", "0") == "1":
+    from v2 import bridge as _v2_bridge
     from v2.app import build_router as _build_v2_router
+    _v2_bridge.register_v1_cache(courses)
     app.include_router(_build_v2_router())
     logging.info("v2 API mounted at /v2")
 

@@ -180,3 +180,33 @@ def require_course_role(min_role: str):
         return access
 
     return dep
+
+
+@dataclass(frozen=True)
+class OrgAccess:
+    org_id: str
+    role: str            # org_admin | instructor
+    org: dict
+    via_admin: bool = False
+
+
+def require_org_role(*roles: str):
+    """Dependency factory: the caller must be an *active* member of the org in
+    the ``org_id`` path parameter with one of *roles*, and the org itself must
+    be active. Platform admins always pass (as org_admin)."""
+
+    async def dep(org_id: str, principal: Principal = Depends(current_principal),
+                  store: Store = Depends(get_store)) -> OrgAccess:
+        org = await store.get_org(org_id)
+        if org is None:
+            raise HTTPException(404, f"Organisation '{org_id}' not found.")
+        if principal.platform_admin:
+            return OrgAccess(org_id, "org_admin", org, via_admin=True)
+        m = await store.get_org_member(org_id, principal.email)
+        if not m or m.get("status") != "active" or m.get("role") not in roles:
+            raise HTTPException(403, "You do not have the required role in this organisation.")
+        if org.get("status") != "active":
+            raise HTTPException(403, "This organisation is awaiting approval by the platform operator.")
+        return OrgAccess(org_id, m["role"], org)
+
+    return dep

@@ -116,6 +116,33 @@ class Store:
             return None
         return await self._get(self._course(ch))
 
+    async def create_course(self, ch: str, data: dict) -> None:
+        await self._course(ch).set(data)
+
+    async def update_course(self, ch: str, fields: dict) -> None:
+        await self._course(ch).set(fields, merge=list(fields))
+
+    # -- assignments (v2) ------------------------------------------------------
+
+    def _assignment(self, ch: str, aid: str):
+        return self._course(ch).collection("assignments").document(aid)
+
+    async def get_assignment(self, ch: str, aid: str) -> dict | None:
+        return await self._get(self._assignment(ch, aid))
+
+    async def put_assignment(self, ch: str, aid: str, data: dict) -> None:
+        await self._assignment(ch, aid).set(data)
+
+    async def update_assignment(self, ch: str, aid: str, fields: dict) -> None:
+        await self._assignment(ch, aid).set(fields, merge=list(fields))
+
+    async def list_assignments(self, ch: str) -> list[dict]:
+        return [s.to_dict() async for s in self._course(ch).collection("assignments").stream()]
+
+    async def put_v1_notebook(self, ch: str, nb_id: str, data: dict) -> None:
+        """Mirror into the v1 rubric location (courses/{ch}/Notebooks/{nb})."""
+        await self._course(ch).collection("Notebooks").document(nb_id).set(data)
+
     async def list_courses(self) -> dict[str, dict]:
         out = {}
         async for s in self.db.collection("courses").stream():

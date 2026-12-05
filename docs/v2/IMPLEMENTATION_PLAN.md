@@ -2,7 +2,7 @@
 
 Design: [ARCHITECTURE.md](ARCHITECTURE.md). Branch: `v2`, based on `main` (after PR #5).
 
-**Status (2026-12-05):** phases 0, 1, 2 done; next is phase 3.
+**Status (2026-12-05):** phases 0–3 done; next is phase 4 (threads, tutor, submissions).
 
 Decisions taken (2026-12-05):
 - the JupyterLab side panel is the primary UI; Colab keeps an in-notebook chat widget; VS Code comes later;
