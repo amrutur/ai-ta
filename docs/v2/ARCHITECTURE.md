@@ -5,11 +5,12 @@ Status: draft, 2026-12-05. Branch `v2`. Companion: [IMPLEMENTATION_PLAN.md](IMPL
 ## 1. Goals
 
 1. **Four user classes with clear boundaries.** Developer, platform operator, instructor (and TA), student.
-2. **Any notebook client.** Google Colab, JupyterLab/Notebook 7 (local or JupyterHub), and VS Code all use one client library. JupyterLab additionally gets a chat panel through Jupyter AI.
+2. **A side-panel tutor, everywhere it's possible.** In JupyterLab (local or JupyterHub), a sidebar chat sits beside the notebook (VS Code / Claude-style: conversation above, input box below). It sees the live notebook and the student's current question. In Colab, which has no extension API, a single in-notebook chat widget gives the same multi-turn conversation. VS Code gets a panel in a later phase. All clients render the same server-side conversation.
 3. **Open formats.** Read assignments written for nbgrader (cell metadata, schema v3) and Otter-Grader, as well as today's `**Q1**` / `##Ans` markers.
 4. **LMS integration through LTI 1.3**, with Moodle first. The LMS owns course rosters, enrollment and the gradebook. AI-TA owns tutoring, rubrics and AI grading.
 5. **Resilience to model churn.** This is already done in `model_registry.py`: roles map to fallback chains.
 6. **Don't break v1.** Existing Colab notebooks and `/assist`, `/eval` and the other v1 endpoints keep working during the transition.
+7. **Ready for adaptivity.** Adaptive questions and content are not built in v2.0. But v2.0 records the data and keeps the extension points they need (§14), so they can be added without a redesign.
 
 Non-goals for v2.0: running student code server-side (autograding with hidden tests), and our own payment UI. v2.0 records usage so billing can follow.
 
@@ -34,9 +35,9 @@ Configuration is split three ways by owner:
 ```mermaid
 flowchart LR
   subgraph Clients
-    C1[Colab notebook<br/>aita-client]
-    C2[JupyterLab / Hub<br/>aita-client + Jupyter AI persona]
-    C3[VS Code notebook<br/>aita-client]
+    C1[Colab notebook<br/>aita-client chat widget]
+    C2[JupyterLab / Hub<br/>jupyterlab-aita side panel]
+    C3[VS Code notebook<br/>aita-client; panel later]
     LMS[Moodle / Canvas<br/>LTI 1.3 platform]
     DASH[Instructor & platform<br/>dashboards]
   end
@@ -44,7 +45,7 @@ flowchart LR
     V1[v1 routes<br/>api_server.py]
     V2[v2 routers<br/>src/v2/]
     LTI[LTI 1.3 tool<br/>src/v2/lti/]
-    CORE[services: tutoring, grading,<br/>RAG, usage ledger]
+    CORE[services: threads, tutoring, grading,<br/>RAG, usage ledger, interaction log]
     REG[model_registry]
     FMT[aita_format<br/>parse nbgrader / otter / legacy]
   end
@@ -80,8 +81,9 @@ ai-ta/
 │       └── lti/              # LTI 1.3 tool: login, launch, jwks, deep linking, AGS, NRPS
 ├── packages/
 │   ├── aita-format/          # pure-Python notebook format library (no GCP deps)
-│   ├── aita-client/          # environment-agnostic notebook client (Colab/Jupyter/VS Code)
-│   └── jupyter-ai-aita/      # Jupyter AI persona that relays to /v2/tutor
+│   ├── aita-client/          # Python client: auth, API, Colab chat widget, plain-Jupyter/VS Code fallback
+│   ├── jupyterlab-aita/      # JupyterLab 4 extension (TypeScript): tutor side panel
+│   └── jupyter-ai-aita/      # optional Jupyter AI persona for sites already running Jupyter AI
 ├── tests/                    # server tests (existing + tests/v2)
 └── docs/v2/
 ```
@@ -135,6 +137,7 @@ Question
   answer: str | None                 # student notebook only
   outputs: Outputs                   # {text, error, images[{mime, data}]}
   tests: [str]                       # otter tests / nbgrader autograder tests (kept, not executed in v2.0)
+  objectives: [str]                  # learning-objective ids (nbgrader/otter custom metadata or dashboard); see §14
 ```
 
 Readers:
@@ -169,55 +172,95 @@ From a launch, the student lands on a page with the notebook download/open link 
 
 ## 8. Notebook clients
 
-**`aita-client`** (pip package, a successor to `colab_grading_client`):
+All clients are thin views over the same server-side **threads** (§9). A student can move between Colab and JupyterLab and still see their conversation.
+
+### 8.1 JupyterLab: `jupyterlab-aita` side panel (primary)
+
+A JupyterLab 4 front-end extension (TypeScript, prebuilt and installed with `pip install jupyterlab-aita`). It works the same on a laptop and on JupyterHub.
+
+```
+┌──────────────────────────────┬─────────────────────────────┐
+│ lab2.ipynb                   │ AI-TA · CP260 · Lab 2       │
+│                              │ [Q3 ▾]  [General]           │
+│ **Q3** (4) Segment the floor │ ─────────────────────────── │
+│ ##Ans                        │ you: why is my mask empty?  │
+│ ▶ code cell (active)         │ tutor: check the z-axis…    │
+│   output …                   │ you: …                      │
+│                              │ tutor: ▌ (streaming)        │
+│                              │ ─────────────────────────── │
+│                              │ [ Ask about Q3…        ] ⏎  │
+│                              │ [Submit lab]   ⚙ signed in  │
+└──────────────────────────────┴─────────────────────────────┘
+```
+
+- **Context awareness.** It uses `INotebookTracker` to follow the active notebook and cell. The active cell is mapped to a question with the `aita_format` rules (nbgrader `grade_id`, Otter question, legacy `**Qn**` region), and that question's thread is selected automatically; the student can switch threads.
+- **Live content.** Each message sends the *live* notebook model (unsaved edits included, outputs trimmed), so no save is needed.
+- **Streaming.** Replies stream token by token from `/v2/threads/{id}/messages` (NDJSON). Markdown and LaTeX render with JupyterLab's own renderers.
+- **Panel actions:** sign in (device flow, with the token kept by the extension), submit, view grade and feedback, request a regrade. Instructors also get "upload as assignment" and "check rubric" (instructor agent).
+- **Future hook (§14):** it can insert generated practice cells below the current question (`NotebookActions`), with instructor-approved content only.
+
+The server URL and course id come from notebook metadata (`metadata.aita = {server, course, assignment}`), written when the instructor publishes the assignment. They can also come from JupyterHub/site configuration, so students never edit settings.
+
+### 8.2 Colab: chat widget in `aita-client` (preserved)
+
+Colab doesn't allow third-party UI extensions, so the closest equivalent is **one widget cell** near the top of the notebook (anywidget, which renders in Colab):
 
 ```python
 import aita
-ta = aita.connect("https://ai-ta…run.app", course="iisc/2026-jan/cp260")  # device-flow sign-in, token cached
-ta.ask("Q3", "Why is my loss diverging?")    # or ta.ask_button("Q3")
-ta.submit("lab2")
+aita.panel()   # reads server/course from notebook metadata or arguments; device-flow sign-in on first use
 ```
 
-How it reads the current notebook:
+It shows a question selector, a scrollable multi-turn conversation and an input box, plus Submit. It replaces v1's chat cell, button cell and reply output for every question. It reads the notebook with `google.colab._message.blocking_request('get_ipynb')`, which works with unsaved content, and trims outputs before sending. Replies come in streaming.
 
-| Environment | Method |
-|---|---|
-| Colab | `google.colab._message.blocking_request('get_ipynb')` (as today) |
-| JupyterLab / Notebook 7 | Path from `ipykernel`'s `__session__` / `JPY_SESSION_NAME`, then read the saved `.ipynb`. The client asks the user to save first, or triggers a save through `ipylab` when installed. |
-| VS Code | `__vsc_ipynb_file__` global, then the saved file |
-| Fallback | explicit `ta.ask(..., notebook_path=...)` |
+A per-question compatibility shim (`ta.show_teaching_assist_button(...)`) is kept, so v1 notebooks run unchanged while instructors migrate.
 
-It trims outputs before upload (configurable size cap; images downscaled or dropped). Server errors are shown as clean messages, not raised as tracebacks.
+### 8.3 Plain Jupyter / VS Code (fallback until a VS Code panel exists)
 
-**`jupyter-ai-aita`** is a Jupyter AI 3.x persona (entry point `jupyter_ai.personas`, class `AitaPersona(BasePersona)`). In `process_message`, it:
-1. resolves the attached notebook or cells (`process_attachments`) or the most recently active notebook in the workspace;
-2. calls `/v2/tutor/ask` with the same device-flow token stored by `aita-client`;
-3. streams the reply with `stream_message`.
+`aita-client` also runs in classic Notebook 7 and VS Code notebooks. It locates the notebook file through `__session__` / `JPY_SESSION_NAME` (Jupyter) or `__vsc_ipynb_file__` (VS Code), reads the saved file, and prompts the student to save if the file is older than their last cell run. It uses the same widget as Colab. A VS Code side-panel extension is a later phase; it reuses the server thread API unchanged.
 
-Requires JupyterLab ≥ 4.4 and jupyter-ai ≥ 3.1. Not available in Colab, where students use `aita-client` buttons.
+### 8.4 Optional: Jupyter AI persona
 
-## 9. Tutoring and grading flow (v2)
+For sites that already run Jupyter AI 3.x, `jupyter-ai-aita` registers an `AitaPersona(BasePersona)` (entry point `jupyter_ai.personas`). It relays the message plus attached cells to the thread API and streams the reply. It lacks active-cell awareness, so it is secondary to 8.1.
+
+## 9. Conversations, tutoring and grading flow
+
+### 9.1 Threads
+
+A conversation is a first-class server resource, not tied to any client:
+
+```
+threads/{thread_id}            course, assignment, question_id | null (general), student, created_at, last_turn_at
+threads/{thread_id}/turns/{n}  role (student|tutor), text, created_at,
+                               snapshot {answer_text, outputs_digest, notebook_sha256, cell_id} (student turns),
+                               model, usage (tutor turns), assessment (tutor turns, hidden, §14)
+```
+
+There is one thread per (student, assignment, question), plus one general thread per assignment. v1 shared a single ADK session per notebook across all questions. The LLM context for a turn is the question's own history (summarised when long), plus the current snapshot, plus the rubric and RAG material. Instructors can read their students' threads; students only their own.
+
+### 9.2 One tutor turn
 
 ```mermaid
 sequenceDiagram
   participant S as Student client
-  participant API as /v2/tutor/ask
+  participant API as /v2/threads/{id}/messages
   participant F as aita_format
   participant R as RAG
   participant A as Agent (model_registry)
-  participant U as usage ledger
-  S->>API: notebook JSON, question_id, message
+  participant L as interaction log
+  S->>API: message, live notebook JSON (trimmed)
   API->>API: authz (active student), rate limit, quota
-  API->>F: parse(notebook) → Question(id)
+  API->>F: extract_responses(notebook, stored assignment) → snapshot for this question
   API->>R: retrieve(course, question + message)
-  API->>A: prompt(context, question, rubric*, answer, outputs, message)
-  A-->>API: response (+ usage_metadata)
-  API->>U: record(org, course, user, role, model, tokens)
-  API-->>S: NDJSON stream: progress / heartbeat / response | error(public message)
+  API->>A: history + prompt(context, question, rubric*, snapshot, message)
+  A-->>API: streamed reply (+ hidden JSON assessment, usage)
+  API-->>S: NDJSON: delta … delta, done | error(public message)
+  API->>L: append student turn + tutor turn (snapshot, model, usage, assessment)
 ```
-`*` The rubric is drawn from the instructor's stored assignment, never from the student notebook.
+`*` The rubric always comes from the instructor's stored assignment, never from the student notebook.
 
-Grading reuses `score_question` / `score_pdf_submission`. Results are written to the existing marks documents, then, if the assignment is LTI-linked, to AGS (`scoreGiven`, `scoreMaximum`, `activityProgress: Completed`, `gradingProgress: PendingManual` until the instructor releases, then `FullyGraded`).
+### 9.3 Grading
+
+Grading reuses `score_question` / `score_pdf_submission`, with the student's responses taken from `extract_responses(submission, assignment)`. Results are written to the existing marks documents, and also to AGS if the assignment is LTI-linked. AGS fields: `scoreGiven`, `scoreMaximum`, `activityProgress: Completed`, and `gradingProgress: PendingManual` until the instructor releases, then `FullyGraded`.
 
 ## 10. Usage, quotas and payments
 
@@ -240,6 +283,8 @@ lti_contexts/{hash}                     issuer, deployment_id, context_id, cours
 lti_users/{hash}                        issuer, sub, email
 lti_states/{state}                      nonce, issuer, expires_at        (Firestore TTL)
 device_codes/{device_code}              user_code, status, email, expires_at (TTL)
+threads/{tid}, threads/{tid}/turns/{n} see §9.1
+interaction_events/{auto}               append-only log of every turn, submission, grade, regrade (§14; exported to BigQuery later)
 usage_events/{auto}                     see §10 (TTL 400 days)
 usage_daily/{org}_{yyyymmdd}            rolled-up counters
 ```
@@ -257,4 +302,22 @@ v1 collections (`courses/{ch}/Notebooks`, `Students`, `pdf_submissions`) are unt
 - **Build on PrairieLearn:** strong on hosted grading and LTI, but it has its own question format and hosting, no in-notebook tutor, and no Colab support. Adopting it means rewriting assignments and dropping the tutoring and Colab goals. We use it as a design reference instead (for example, its AI-grading credit model).
 - **nbgrader as the grading engine:** we read its format but don't run its pipeline. nbgrader needs a shared filesystem (or JupyterHub) and executes code, while our grading is rubric-based through an LLM. A later phase could add autograding with tests in a sandbox (Cloud Run jobs).
 - **PyLTI1p3:** dormant and Django/Flask-only (see §7).
+- **VS Code only, with a coding-agent-style panel:** VS Code gives the best panel UX, but it would drop Colab (free, zero-install, what students use today) and institution-hosted JupyterHub. The side panel is built for JupyterLab first. VS Code follows as another thin client of the same thread API.
 - **JupyterHub `ltiauthenticator`:** handles login only, with no AGS or NRPS. It's still useful for institutions that put JupyterHub behind their LMS; AI-TA's LTI tool can be added alongside it.
+
+## 14. Adaptivity (future), and the hooks v2.0 puts in place
+
+Goal: adapt hints, practice items and content to each student, based on their interactions. Not built in v2.0. The table lists what v2.0 does now so that adaptivity needs no redesign later.
+
+| Hook (built in v2.0) | Why adaptivity needs it |
+|---|---|
+| **Interaction log** (`interaction_events`): every student turn, with a snapshot of the answer at that moment, plus every tutor turn, submission, grade and regrade, keyed by course/assignment/question/student | The training and analysis signal; shows how a student's work evolved, not just the final answer |
+| **Hidden per-turn assessment:** besides its visible reply, the tutor returns `{correctness: 0–1, objectives: [...], misconceptions: [...], hint_level: 0–3, off_topic: bool}` (structured output, never shown to the student) | Cheap labels produced at interaction time; without them, mastery would have to be inferred later by re-reading transcripts |
+| **Learning objectives** on questions (`Question.objectives`), from nbgrader/Otter custom metadata or set on the dashboard, plus a per-course objective list | The axis along which mastery is measured and content is chosen |
+| **Item abstraction:** a question may later carry a `generator` (instructor prompt + constraints) instead of a fixed prompt; generated variants go to `courses/{ch}/item_bank/{id}` with `status: proposed / approved` | Lets the instructor agent author variants that instructors approve before students see them |
+| **Policy interface** `next_activity(student, course, assignment) -> Activity / None` (returns None in v2.0) | One place to plug in a rule-based or LLM policy later |
+| **Client delivery points:** the JupyterLab panel can insert approved cells below the current question; the Colab widget can show an item inline | Generated content reaches students without new client releases |
+
+Later phases add a **student model**: mastery per objective per student, updated from assessments and grades (e.g. Bayesian knowledge tracing or an Elo-style update). They also add the policy itself, instructor controls (on/off per assignment, limits, item approval), and analytics dashboards. Adaptive items are **practice only** by default; graded work stays the same for everyone unless the instructor opts in.
+
+Privacy: the interaction log is personal data. It needs a retention period per org (TTL), access limited to the student and the course staff, export/delete on request, and exclusion from model training by providers (the Vertex AI default).

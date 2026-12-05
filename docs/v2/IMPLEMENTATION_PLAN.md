@@ -3,6 +3,8 @@
 Design: [ARCHITECTURE.md](ARCHITECTURE.md). Branch: `v2`, based on `fix/model-registry` (PR #5).
 
 Decisions taken (2026-12-05):
+- the JupyterLab side panel is the primary UI; Colab keeps an in-notebook chat widget; VS Code comes later;
+- adaptivity is out of scope for v2.0, but its hooks (interaction log, hidden assessment, objectives, item bank, policy stub) are built in;
 - the client moves into this repo (monorepo);
 - Moodle is the first LMS;
 - we read nbgrader, Otter and legacy formats;
@@ -13,20 +15,21 @@ Each phase is a commit or small series of commits, with tests, and leaves `main`
 | # | Phase | Deliverables | Acceptance |
 |---|---|---|---|
 | 0 | Monorepo scaffolding | `packages/` layout, root `Makefile` targets (`test-format`, `test-client`), CI runs all package tests, Dockerfile installs `packages/aita-format` | CI green; server image builds |
-| 1 | `aita-format` | Normalized `Assignment`/`Question` model; readers for nbgrader v3, Otter and legacy; `detect_format`; output trimming; JSON round-trip | Fixture notebooks for all three formats (instructor and student variants) parse to the expected model; legacy parser matches `colab_grading_client.parse_notebook` on the repo's example notebooks |
+| 1 | `aita-format` | Normalized `Assignment`/`Question` model (incl. `objectives`); readers for nbgrader v3, Otter and legacy; `detect_format`; output trimming; JSON round-trip | Fixture notebooks for all three formats (instructor and student variants) parse to the expected model; legacy parser matches `colab_grading_client.parse_notebook` on the repo's example notebooks |
 | 2 | v2 core: identity and authorization | `src/v2/store.py`, `authz.py` (`require_platform_admin`, `require_org_role`, `require_course_role`, v1-field compatibility), `device_auth.py` (device flow + activation page), `/v2/me` | Unit tests: role ordering, v1 implicit memberships, pending vs active, device-flow happy path, expiry, slow_down, denial |
 | 3 | v2 course and assignment APIs | Platform: orgs CRUD and approval, `platform_roles`. Org: instructor approval. Course: create (approved instructors), members (invite/approve/remove, roster CSV), `open_enrollment`, enrollment requests. Assignments: upload instructor notebook (any format), stored normalized and mirrored to v1 `Notebooks` | Endpoint tests per role (allowed and forbidden matrix) |
-| 4 | v2 tutor and submissions | `/v2/tutor/ask` (NDJSON; server-side parsing; enrollment check; rubric from stored assignment), `/v2/submissions` (notebook upload → grade with existing scorers), usage ledger and per-org quota check | Tests with mocked runner: parse → prompt contains question/answer/rubric; student without membership gets 403; usage event written; quota exhausted gets 402 with a public message |
+| 4 | v2 threads, tutor and submissions | Threads and turns (§9.1) with snapshots; `/v2/threads/{id}/messages` streaming deltas (NDJSON); server-side parsing; enrollment check; rubric from stored assignment; hidden per-turn assessment (structured output); `interaction_events` log; `/v2/submissions` (notebook upload → grade with existing scorers); usage ledger and per-org quota; `next_activity` stub | Tests with mocked runner: snapshot extracted for the active question; prompt contains history/question/answer/rubric and never leaks rubric to the student; student without membership gets 403; turn, assessment and usage events written; quota exhausted gets 402 with a public message |
 | 5 | LTI 1.3 core | Registrations (admin API), `/v2/lti/login`, `/v2/lti/launch` (resource link), `/v2/lti/jwks`, context→course mapping, role mapping, nonce/state store, tool key loading (Secret Manager or env PEM) | Mock-platform test suite: valid launch, bad signature, wrong aud, replayed nonce, unknown deployment, expired token, role mapping |
 | 6 | LTI Advantage | Deep Linking (assignment picker + signed response), AGS (token via client_credentials JWT assertion; line items; score publish on grade release), NRPS roster sync | Mock-platform tests for token request, score payload, NRPS paging; manual test script against Moodle in Docker (`docs/v2/MOODLE_DEV.md`) |
-| 7 | Clients | `packages/aita-client` (environment detection for Colab/Jupyter/VS Code, device-flow login with token cache, `ask`/`ask_button`/`submit`, output trimming, clean error display), `packages/jupyter-ai-aita` persona | Unit tests with fake environments; persona tested against `jupyter_ai_persona_manager` interfaces with a fake chat; manual test in JupyterLab 4 |
+| 7 | Clients | `packages/aita-client`: device-flow login and token cache, thread API, Colab/plain-Jupyter chat widget (anywidget), notebook access per environment, output trimming, v1 `show_teaching_assist_button` shim. `packages/jupyterlab-aita`: JupyterLab 4 side panel (active notebook/cell tracking, question to thread mapping, streaming, submit, instructor mode). Optional `packages/jupyter-ai-aita` persona | Python unit tests with fake environments; extension unit tests (jest) for cell to question mapping and stream parsing; Galata (Playwright) smoke test that the panel opens and a mocked reply renders; manual test in JupyterLab 4 and Colab |
+| 7b | VS Code panel (later) | VS Code extension with a webview chat panel over the same thread API | Manual test |
 | 8 | Dashboards | Platform admin pages (orgs, LTI registrations, model registry, usage), instructor pages (members, enrollment queue, assignments, grade release) | Rendered-HTML tests in the style of `test_instructor_dashboard.py` |
 | 9 | Payments | Stripe customer per org, metered usage push from `usage_daily`, plan limits → `quota` | Stripe test-mode integration tests |
 | 10 | Cut-over | `ENABLE_V2` on by default; v1 client prints a deprecation notice that points to `aita-client`; v1 routes removed after the term ends | — |
 
 ## Order and scope for this branch
 
-Phases 0–5 plus the client half of Phase 7 are implemented on this branch first: they form the critical path, and each can be tested without external systems. Phase 6 needs a live Moodle for real confidence, so it gets protocol code plus mock tests and a Moodle dev guide. Phases 8–10 follow in later PRs.
+Phases 0–5 and 7 (client package and JupyterLab panel) are implemented on this branch first: they form the critical path, and each can be tested without external systems. Phase 6 needs a live Moodle for real confidence, so it gets protocol code plus mock tests and a Moodle dev guide. Phases 8–10 follow in later PRs.
 
 ## Testing strategy
 
@@ -43,4 +46,5 @@ Phases 0–5 plus the client half of Phase 7 are implemented on this branch firs
 | Reading the live notebook in Jupyter requires a save | Client checks the file's mtime against the kernel's last execution and prompts to save; optional `ipylab` save |
 | LMS email privacy settings | Synthetic LTI ids plus instructor-driven linking |
 | Firestore cost of the usage ledger | Daily rollups; raw events TTL; one write per LLM call |
+| JupyterLab extension build toolchain (Node, jlpm) adds CI time | Prebuilt extension wheel built in a separate CI job, only when `packages/jupyterlab-aita` changes |
 | Two APIs during the transition | v2 reuses v1 services (scoring, RAG, sessions); v1 frozen except bug fixes |
