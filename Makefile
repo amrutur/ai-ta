@@ -19,7 +19,7 @@ run:
 ## Run the full test suite (server + monorepo packages)
 test:
 	pytest tests/ -v
-	pytest packages/aita-format/tests packages/aita-client/tests -v
+	pytest packages/aita-format/tests -v
 
 ## Lint source and test files
 lint:

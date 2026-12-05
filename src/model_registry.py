@@ -30,7 +30,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Defaults
@@ -278,7 +279,7 @@ async def generate_content(role: str, contents: Any, config: Any = None,
     raise ModelUnavailableError(role, tried, last)
 
 
-async def probe_model(model: str, timeout: float = 30.0) -> tuple[bool, str]:
+async def probe_model(model: str, timeout_s: float = 30.0) -> tuple[bool, str]:
     """Send a tiny request to *model*. Returns ``(ok, detail)``.
 
     Only "model unavailable" errors count as failure; a 429 or transient
@@ -289,7 +290,7 @@ async def probe_model(model: str, timeout: float = 30.0) -> tuple[bool, str]:
             _client().aio.models.generate_content(
                 model=model, contents="ping", config={"max_output_tokens": 8},
             ),
-            timeout=timeout,
+            timeout=timeout_s,
         )
         mark_healthy(model)
         return True, "ok"
