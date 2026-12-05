@@ -1,0 +1,46 @@
+# AI-TA v2 Implementation Plan
+
+Design: [ARCHITECTURE.md](ARCHITECTURE.md). Branch: `v2`, based on `fix/model-registry` (PR #5).
+
+Decisions taken (2026-12-05):
+- the client moves into this repo (monorepo);
+- Moodle is the first LMS;
+- we read nbgrader, Otter and legacy formats;
+- v1 keeps working beside v2.
+
+Each phase is a commit or small series of commits, with tests, and leaves `main` deployable. All v2 routes live under `/v2` and are mounted by `api_server.py`. Mounting is behind `ENABLE_V2=1` until Phase 7.
+
+| # | Phase | Deliverables | Acceptance |
+|---|---|---|---|
+| 0 | Monorepo scaffolding | `packages/` layout, root `Makefile` targets (`test-format`, `test-client`), CI runs all package tests, Dockerfile installs `packages/aita-format` | CI green; server image builds |
+| 1 | `aita-format` | Normalized `Assignment`/`Question` model; readers for nbgrader v3, Otter and legacy; `detect_format`; output trimming; JSON round-trip | Fixture notebooks for all three formats (instructor and student variants) parse to the expected model; legacy parser matches `colab_grading_client.parse_notebook` on the repo's example notebooks |
+| 2 | v2 core: identity and authorization | `src/v2/store.py`, `authz.py` (`require_platform_admin`, `require_org_role`, `require_course_role`, v1-field compatibility), `device_auth.py` (device flow + activation page), `/v2/me` | Unit tests: role ordering, v1 implicit memberships, pending vs active, device-flow happy path, expiry, slow_down, denial |
+| 3 | v2 course and assignment APIs | Platform: orgs CRUD and approval, `platform_roles`. Org: instructor approval. Course: create (approved instructors), members (invite/approve/remove, roster CSV), `open_enrollment`, enrollment requests. Assignments: upload instructor notebook (any format), stored normalized and mirrored to v1 `Notebooks` | Endpoint tests per role (allowed and forbidden matrix) |
+| 4 | v2 tutor and submissions | `/v2/tutor/ask` (NDJSON; server-side parsing; enrollment check; rubric from stored assignment), `/v2/submissions` (notebook upload → grade with existing scorers), usage ledger and per-org quota check | Tests with mocked runner: parse → prompt contains question/answer/rubric; student without membership gets 403; usage event written; quota exhausted gets 402 with a public message |
+| 5 | LTI 1.3 core | Registrations (admin API), `/v2/lti/login`, `/v2/lti/launch` (resource link), `/v2/lti/jwks`, context→course mapping, role mapping, nonce/state store, tool key loading (Secret Manager or env PEM) | Mock-platform test suite: valid launch, bad signature, wrong aud, replayed nonce, unknown deployment, expired token, role mapping |
+| 6 | LTI Advantage | Deep Linking (assignment picker + signed response), AGS (token via client_credentials JWT assertion; line items; score publish on grade release), NRPS roster sync | Mock-platform tests for token request, score payload, NRPS paging; manual test script against Moodle in Docker (`docs/v2/MOODLE_DEV.md`) |
+| 7 | Clients | `packages/aita-client` (environment detection for Colab/Jupyter/VS Code, device-flow login with token cache, `ask`/`ask_button`/`submit`, output trimming, clean error display), `packages/jupyter-ai-aita` persona | Unit tests with fake environments; persona tested against `jupyter_ai_persona_manager` interfaces with a fake chat; manual test in JupyterLab 4 |
+| 8 | Dashboards | Platform admin pages (orgs, LTI registrations, model registry, usage), instructor pages (members, enrollment queue, assignments, grade release) | Rendered-HTML tests in the style of `test_instructor_dashboard.py` |
+| 9 | Payments | Stripe customer per org, metered usage push from `usage_daily`, plan limits → `quota` | Stripe test-mode integration tests |
+| 10 | Cut-over | `ENABLE_V2` on by default; v1 client prints a deprecation notice that points to `aita-client`; v1 routes removed after the term ends | — |
+
+## Order and scope for this branch
+
+Phases 0–5 plus the client half of Phase 7 are implemented on this branch first: they form the critical path, and each can be tested without external systems. Phase 6 needs a live Moodle for real confidence, so it gets protocol code plus mock tests and a Moodle dev guide. Phases 8–10 follow in later PRs.
+
+## Testing strategy
+
+- `aita-format` and `aita-client` are pure Python and fully unit-tested without GCP.
+- Server v2 tests use the existing `conftest.py` mock-config approach, plus an in-memory Firestore fake (`tests/v2/fake_firestore.py`), so authorization and data flows are exercised for real rather than through call-assertion mocks.
+- LTI tests generate RSA keys at test time and act as the platform: they sign launches and serve the JWKS through a patched `PyJWKClient`.
+- Live checks (Vertex, Moodle) are scripts under `scripts/`, not CI.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| Jupyter AI persona API is young (persona-manager 0.x; routing changed in 3.1) | Keep the persona thin (relay only), pin compatible ranges, put all logic server-side |
+| Reading the live notebook in Jupyter requires a save | Client checks the file's mtime against the kernel's last execution and prompts to save; optional `ipylab` save |
+| LMS email privacy settings | Synthetic LTI ids plus instructor-driven linking |
+| Firestore cost of the usage ledger | Daily rollups; raw events TTL; one write per LLM call |
+| Two APIs during the transition | v2 reuses v1 services (scoring, RAG, sessions); v1 frozen except bug fixes |
