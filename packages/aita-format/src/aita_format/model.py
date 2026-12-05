@@ -59,6 +59,7 @@ class Question:
     rubric: list[RubricComponent] = field(default_factory=list)
     tests: list[str] = field(default_factory=list)
     chat: str = ""  # legacy "**Chat**" cell text for this question
+    objectives: list[str] = field(default_factory=list)  # learning-objective ids (adaptivity hook)
 
     def rubric_text(self) -> str:
         """Rubric rendered the way the v1 scoring prompt expects it."""
@@ -114,6 +115,7 @@ class Assignment:
                 rubric=[RubricComponent(**c) for c in q.get("rubric", [])],
                 tests=list(q.get("tests", [])),
                 chat=q.get("chat", ""),
+                objectives=list(q.get("objectives", [])),
             ))
         return cls(format=d["format"], questions=qs, title=d.get("title", ""),
                    preamble=d.get("preamble", ""))

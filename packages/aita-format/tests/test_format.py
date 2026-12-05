@@ -281,3 +281,17 @@ def test_trim_notebook():
     assert "image/png" not in outs[1]["data"]  # oversized image dropped, text/plain fallback kept
     assert "image/png" in outs[2]["data"]
     assert n["cells"][0]["outputs"][0]["text"] == big  # input untouched
+
+
+def test_objectives_from_metadata_and_otter_config():
+    leg = md("**Q1** (1)\nWhat?")
+    leg["metadata"]["aita"] = {"objectives": ["kinematics.dof"]}
+    assert F.read_assignment(nb(leg, md("##Ans\nx"))).questions[0].objectives == ["kinematics.dof"]
+
+    ans = md("x", grade_id="q1", solution=True, grade=True, points=1)
+    ans["metadata"]["aita"] = {"objectives": ["a", "b"]}
+    assert F.read_assignment(nb(md("Prompt"), ans)).questions[0].objectives == ["a", "b"]
+
+    o = F.read_assignment(nb(raw("# BEGIN QUESTION\nname: q1\nobjectives: [stats.mean]"),
+                             md("Q?"), code("m = 1 # SOLUTION"), raw("# END QUESTION")))
+    assert o.questions[0].objectives == ["stats.mean"]

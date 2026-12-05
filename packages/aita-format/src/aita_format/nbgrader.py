@@ -78,6 +78,7 @@ def _parse(nb) -> tuple[list[Question], str]:
             context = ""
         pending = []
         return Question(
+            objectives=C.objectives(cell),
             id=str(m.get("grade_id")),
             points=float(m.get("points") or 0) if m.get("grade") or m.get("task") else 0.0,
             prompt=prompt,

@@ -110,3 +110,9 @@ def trim_notebook(nb: Notebook, max_text_chars: int = 20_000, max_image_bytes: i
 
 def normalize_text(s: str) -> str:
     return re.sub(r"\s+", " ", s or "").strip().lower()
+
+
+def objectives(cell: Cell) -> list[str]:
+    """Learning objectives from ``metadata.aita.objectives`` (any format)."""
+    v = ((cell.get("metadata") or {}).get("aita") or {}).get("objectives") or []
+    return [str(x) for x in v] if isinstance(v, list) else [str(v)]

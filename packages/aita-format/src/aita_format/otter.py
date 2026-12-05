@@ -96,7 +96,8 @@ def read(nb) -> Assignment:
                 if preamble is None:
                     preamble, ctx = ctx, ""
                 q = Question(id=str(cfg["name"]), points=_points(cfg), prompt="", context=ctx,
-                             kind="written" if cfg.get("manual") else "code")
+                             kind="written" if cfg.get("manual") else "code",
+                             objectives=[str(o) for o in (cfg.get("objectives") or [])])
                 pending_context, region, solution_cells, outputs = [], "prompt", [], []
             elif what == "QUESTION" and kind == "END" and q is not None:
                 q.response = "\n".join(s for s in solution_cells if s).strip("\n")

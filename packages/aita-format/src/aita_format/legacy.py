@@ -80,7 +80,8 @@ def _parse(nb) -> tuple[list[Question], str]:
             marks = float(qm.group(2)) if qm.group(2) else DEFAULT_MARKS
             if preamble is None:
                 preamble = context
-            current = Question(id=qid, points=marks, prompt=qm.group(3), context=context)
+            current = Question(id=qid, points=marks, prompt=qm.group(3), context=context,
+                               objectives=C.objectives(cell))
             questions[qid] = current
             order.append(qid)
             answer_outputs[qid] = []
