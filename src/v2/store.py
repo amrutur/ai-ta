@@ -1,0 +1,178 @@
+"""Firestore access for v2 entities.
+
+All v2 reads/writes go through :class:`Store` so that route handlers stay
+free of collection paths, and tests can run against an in-memory fake.
+Collections are documented in docs/v2/ARCHITECTURE.md §11.
+
+Users and members are keyed by lower-cased email. A member document is
+written twice: under the course (``courses/{ch}/members/{email}``) and as a
+per-user index (``users/{email}/courses/{ch}``) so "my courses" is a single
+collection read instead of a scan.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+try:  # real client in production; tests use the fake's own FieldFilter
+    from google.cloud.firestore_v1.base_query import FieldFilter
+except Exception:  # pragma: no cover - only when the SDK is absent
+    FieldFilter = None  # type: ignore[assignment]
+
+ROLES = ("student", "ta", "instructor")
+MEMBER_STATUSES = ("pending", "active", "removed")
+ORG_ROLES = ("instructor", "org_admin")
+ENROLLMENT_MODES = ("open", "approval", "lti")
+
+
+def utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.UTC)
+
+
+def norm_email(email: str | None) -> str:
+    return (email or "").strip().lower()
+
+
+class Store:
+    def __init__(self, db: Any, field_filter: Any = None):
+        self.db = db
+        self._ff = field_filter or FieldFilter
+
+    # -- helpers -----------------------------------------------------------
+
+    @staticmethod
+    async def _get(ref) -> dict | None:
+        snap = await ref.get()
+        return (snap.to_dict() or {}) if snap.exists else None
+
+    def _where(self, coll, field: str, op: str, value: Any):
+        return coll.where(filter=self._ff(field, op, value))
+
+    # -- platform config -----------------------------------------------------
+
+    async def get_platform_config(self) -> dict:
+        return await self._get(self.db.collection("platform").document("config")) or {}
+
+    # -- users ---------------------------------------------------------------
+
+    def _user(self, email: str):
+        return self.db.collection("users").document(norm_email(email))
+
+    async def get_user(self, email: str) -> dict | None:
+        return await self._get(self._user(email))
+
+    async def touch_user(self, email: str, name: str = "") -> None:
+        """Create the user on first sight; refresh name and last_seen."""
+        ref = self._user(email)
+        now = utcnow()
+        existing = await self._get(ref)
+        data: dict[str, Any] = {"email": norm_email(email), "last_seen": now}
+        if name:
+            data["name"] = name
+        if existing is None:
+            data.update({"created_at": now, "platform_roles": []})
+        await ref.set(data, merge=True)
+
+    async def set_platform_roles(self, email: str, roles: list[str]) -> None:
+        await self._user(email).set({"email": norm_email(email), "platform_roles": sorted(set(roles))}, merge=True)
+
+    # -- orgs ----------------------------------------------------------------
+
+    def _org(self, org_id: str):
+        return self.db.collection("orgs").document(org_id)
+
+    async def get_org(self, org_id: str) -> dict | None:
+        return await self._get(self._org(org_id))
+
+    async def create_org(self, org_id: str, name: str, created_by: str, status: str = "pending") -> dict:
+        data = {"org_id": org_id, "name": name, "status": status, "created_by": norm_email(created_by),
+                "created_at": utcnow(), "plan": "default", "quota": None}
+        await self._org(org_id).set(data)
+        return data
+
+    async def update_org(self, org_id: str, fields: dict) -> None:
+        await self._org(org_id).set(fields, merge=list(fields))
+
+    async def list_orgs(self) -> list[dict]:
+        return [s.to_dict() async for s in self.db.collection("orgs").stream()]
+
+    async def get_org_member(self, org_id: str, email: str) -> dict | None:
+        return await self._get(self._org(org_id).collection("members").document(norm_email(email)))
+
+    async def set_org_member(self, org_id: str, email: str, role: str, status: str = "active") -> None:
+        if role not in ORG_ROLES:
+            raise ValueError(f"org role must be one of {ORG_ROLES}")
+        await self._org(org_id).collection("members").document(norm_email(email)).set(
+            {"email": norm_email(email), "role": role, "status": status, "updated_at": utcnow()}, merge=True)
+
+    # -- courses ---------------------------------------------------------------
+
+    def _course(self, ch: str):
+        return self.db.collection("courses").document(ch)
+
+    async def get_course(self, ch: str) -> dict | None:
+        if not ch or ch == "default_values":
+            return None
+        return await self._get(self._course(ch))
+
+    async def list_courses(self) -> dict[str, dict]:
+        out = {}
+        async for s in self.db.collection("courses").stream():
+            if s.id != "default_values":
+                out[s.id] = s.to_dict() or {}
+        return out
+
+    async def legacy_student_exists(self, ch: str, email: str) -> bool:
+        snap = await self._course(ch).collection("Students").document(norm_email(email)).get()
+        return bool(snap.exists)
+
+    async def get_member(self, ch: str, email: str) -> dict | None:
+        return await self._get(self._course(ch).collection("members").document(norm_email(email)))
+
+    async def set_member(self, ch: str, email: str, role: str, status: str, source: str,
+                         name: str = "", extra: dict | None = None) -> dict:
+        if role not in ROLES:
+            raise ValueError(f"role must be one of {ROLES}")
+        if status not in MEMBER_STATUSES:
+            raise ValueError(f"status must be one of {MEMBER_STATUSES}")
+        email = norm_email(email)
+        data = {"email": email, "role": role, "status": status, "source": source,
+                "updated_at": utcnow(), **(extra or {})}
+        if name:
+            data["name"] = name
+        await self._course(ch).collection("members").document(email).set(data, merge=True)
+        await self._user(email).collection("courses").document(ch).set(
+            {"course_handle": ch, "role": role, "status": status, "updated_at": data["updated_at"]}, merge=True)
+        return data
+
+    async def list_members(self, ch: str, status: str | None = None) -> list[dict]:
+        coll = self._course(ch).collection("members")
+        q = self._where(coll, "status", "==", status) if status else coll
+        return [s.to_dict() async for s in q.stream()]
+
+    async def list_user_course_index(self, email: str) -> dict[str, dict]:
+        return {s.id: s.to_dict() async for s in self._user(email).collection("courses").stream()}
+
+    # -- device authorization (RFC 8628 style) ---------------------------------
+
+    def _device(self, device_hash: str):
+        return self.db.collection("device_codes").document(device_hash)
+
+    async def create_device_code(self, device_hash: str, user_code: str, data: dict) -> None:
+        await self._device(device_hash).set({**data, "user_code": user_code})
+        await self.db.collection("device_user_codes").document(user_code).set(
+            {"device_hash": device_hash, "expires_at": data["expires_at"]})
+
+    async def get_device_code(self, device_hash: str) -> dict | None:
+        return await self._get(self._device(device_hash))
+
+    async def device_hash_for_user_code(self, user_code: str) -> str | None:
+        d = await self._get(self.db.collection("device_user_codes").document(user_code))
+        return d.get("device_hash") if d else None
+
+    async def user_code_exists(self, user_code: str) -> bool:
+        return await self.device_hash_for_user_code(user_code) is not None
+
+    async def update_device_code(self, device_hash: str, fields: dict) -> None:
+        await self._device(device_hash).set(fields, merge=list(fields))

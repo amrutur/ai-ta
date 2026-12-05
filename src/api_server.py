@@ -193,6 +193,12 @@ elif using_https:
 else:
     logging.info("Session cookies configured for HTTP development (localhost)")
 
+# v2 API (docs/v2/ARCHITECTURE.md). Opt-in until the v2 clients ship.
+if os.environ.get("ENABLE_V2", "0") == "1":
+    from v2.app import build_router as _build_v2_router
+    app.include_router(_build_v2_router())
+    logging.info("v2 API mounted at /v2")
+
 
 # ==================== Startup Event ====================
 
