@@ -50,6 +50,34 @@ async def load_default_values(db) -> dict:
         logging.error(f"Failed to load default_values from Firestore: {e}")
         return {}
 
+async def load_platform_config(db) -> dict:
+    """Load the platform-provider config document ``platform/config``.
+
+    Holds platform-wide settings owned by whoever operates the service
+    (e.g. ``model_registry``). Returns {} if missing or on error so the
+    server can still start with code defaults.
+    """
+    try:
+        doc = await db.collection(u'platform').document('config').get()
+        if doc.exists:
+            return doc.to_dict() or {}
+        return {}
+    except Exception as e:
+        logging.error(f"Failed to load platform/config from Firestore: {e}")
+        return {}
+
+
+async def save_platform_config(db, fields: dict) -> None:
+    """Merge *fields* into ``platform/config``.
+
+    Top-level keys in *fields* replace the stored values wholesale (no
+    deep merge), so a model_registry update replaces the whole registry.
+    """
+    # merge=<field paths> replaces each listed field entirely; merge=True
+    # would deep-merge maps and never drop removed aliases.
+    await db.collection(u'platform').document('config').set(fields, merge=list(fields.keys()))
+
+
 async def load_course_info_from_db(db) -> dict:
     '''Load all course documents from Firestore and return them as a dict.
 

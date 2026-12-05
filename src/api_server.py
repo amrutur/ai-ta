@@ -48,7 +48,7 @@ from google_auth_oauthlib.flow import Flow
 from google.genai import types
 
 import config
-from agent_service import run_agent_and_get_response, score_question, score_pdf_submission, evaluate, update_semaphore_limit, get_semaphore_limit, truncate_text, truncate_prompt, MAX_OUTPUT_CHARS, MAX_TOTAL_PROMPT_CHARS
+from agent_service import run_agent_and_get_response, public_error_message, score_question, score_pdf_submission, evaluate, update_semaphore_limit, get_semaphore_limit, truncate_text, truncate_prompt, MAX_OUTPUT_CHARS, MAX_TOTAL_PROMPT_CHARS
 
 from models import (
     QueryRequest, QueryResponse,
@@ -108,6 +108,8 @@ from database import (
     load_course_info_from_db,
     load_notebooks_from_db,
     load_default_values,
+    load_platform_config,
+    save_platform_config,
     add_placeholder_student,
     delete_student_pdf_mirror,
     get_student_directory,
@@ -138,6 +140,7 @@ from email_service import send_email
 from storage_utils import upload_blob, generate_signed_upload_url, list_blobs
 from rag import build_course_index, retrieve_context
 import agent
+import model_registry
 from rate_limiter import student_rate_limiter
 import datetime
 from collections import defaultdict
@@ -199,6 +202,10 @@ async def load_courses_cache():
     try:
         # Load platform-wide default values (prompts, model) from courses/default_values
         default_values = await load_default_values(config.db)
+
+        # Platform-provider model registry overrides (platform/config doc).
+        platform_cfg = await load_platform_config(config.db)
+        model_registry.set_overrides(platform_cfg.get('model_registry') or {})
 
         all_courses = await load_course_info_from_db(config.db)
         for course_handle, course_data in all_courses.items():
@@ -724,7 +731,7 @@ async def assist(query_body: AssistRequest, request: Request):
         except Exception as e:
             logging.error("An exception occurred during query processing: %s", e)
             traceback.print_exc()
-            yield json.dumps({"type": "error", "detail": f"An internal error occurred: {e}"}) + "\n"
+            yield json.dumps({"type": "error", "detail": public_error_message(e)}) + "\n"
 
     return StreamingResponse(_generate(), media_type="application/x-ndjson")
 
@@ -767,11 +774,13 @@ async def grade(query_body: GradeRequest, request: Request):
             marks=marks
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         # By logging the exception with its traceback, you can see the root cause in your server logs.
         logging.error("An exception occurred during query processing: %s", e)
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
+        raise HTTPException(status_code=500, detail=public_error_message(e))
 
 
 @app.post("/regrade_answer", response_model=RegradeAnswerResponse)
@@ -895,7 +904,7 @@ async def regrade_answer(query_body: RegradeAnswerRequest, request: Request):
     except Exception as e:
         logging.error("An exception occurred during regrade_answer: %s", e)
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
+        raise HTTPException(status_code=500, detail=public_error_message(e))
 
 
 @app.post("/eval")
@@ -1023,7 +1032,7 @@ async def eval_submission(query_body: EvalRequest, request: Request):
         except Exception as e:
             logging.error("An exception occurred during evaluation: %s", e)
             traceback.print_exc()
-            yield json.dumps({"type": "error", "detail": f"An internal error occurred: {e}"}) + "\n"
+            yield json.dumps({"type": "error", "detail": public_error_message(e)}) + "\n"
 
     return StreamingResponse(_generate(), media_type="application/x-ndjson")
 
@@ -1195,7 +1204,7 @@ async def grade_notebook(query_body: GradeNotebookRequest, request: Request):
         except Exception as e:
             logging.error("An exception occurred during grade_notebook: %s", e)
             traceback.print_exc()
-            yield json.dumps({"type": "error", "detail": f"An internal error occurred: {e}"}) + "\n"
+            yield json.dumps({"type": "error", "detail": public_error_message(e)}) + "\n"
 
     return StreamingResponse(_generate(), media_type="application/x-ndjson")
 
@@ -1587,6 +1596,19 @@ async def update_course_config(
     runner_invalidation_needed = False
     try:
         if query_body.model is not None:
+            # Accept a registry alias, an empty string (= clear, use role
+            # defaults), or a concrete model ID that answers a probe call.
+            model_value = query_body.model.strip()
+            if model_value and model_value not in model_registry.get_registry():
+                ok, detail = await model_registry.probe_model(model_value)
+                if not ok:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(f"Model '{model_value}' is not available to this platform ({detail}). "
+                                f"Use one of the aliases {sorted(model_registry.get_registry())} "
+                                "or leave empty to use platform defaults."),
+                    )
+            query_body.model = model_value
             courses[course_handle]['ai_model'] = query_body.model
             await update_course_info(config.db, course_handle, 'ai_model', query_body.model)
             updated['model'] = query_body.model
@@ -1786,7 +1808,14 @@ async def update_global_config(
     query_body: UpdateGlobalConfigRequest,
     request: Request
 ):
-    '''Update global server configuration (semaphore_limit).
+    '''Update global server configuration.
+
+    - ``semaphore_limit``: max concurrent LLM calls (in-memory only).
+    - ``model_registry``: ``{role_or_alias: [model_id, ...]}`` overrides,
+      persisted to Firestore ``platform/config``. Every model listed is
+      probed first; the update is rejected if any is unavailable. Pass an
+      empty dict to clear all overrides and fall back to code defaults.
+
     Only accessible to platform admins.'''
     user = get_admin_user(request)
 
@@ -1795,6 +1824,17 @@ async def update_global_config(
         if query_body.semaphore_limit is not None:
             update_semaphore_limit(query_body.semaphore_limit)
             updated['semaphore_limit'] = query_body.semaphore_limit
+
+        if query_body.model_registry is not None:
+            unique = sorted({m for chain in query_body.model_registry.values() for m in chain})
+            results = await asyncio.gather(*(model_registry.probe_model(m) for m in unique))
+            failed = {m: d for m, (ok, d) in zip(unique, results) if not ok}
+            if failed:
+                raise HTTPException(status_code=400, detail={"unavailable_models": failed})
+            await save_platform_config(config.db, {'model_registry': query_body.model_registry})
+            model_registry.set_overrides(query_body.model_registry)
+            config.invalidate_all_runners()
+            updated['model_registry'] = model_registry.get_registry()
 
         if not updated:
             raise HTTPException(status_code=400, detail="No configuration fields provided to update.")
@@ -1808,6 +1848,31 @@ async def update_global_config(
         logging.error("Error updating global config: %s", e)
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
+
+
+@app.get("/model_status")
+async def model_status(request: Request, probe: bool = False):
+    '''Show the effective model registry and which models are marked unavailable.
+
+    With ``?probe=true`` every model in the registry is sent a tiny request
+    first, so the result reflects live availability. Platform admins only.'''
+    get_admin_user(request)
+    registry = model_registry.get_registry()
+    probes = None
+    if probe:
+        unique = sorted({m for chain in registry.values() for m in chain})
+        results = await asyncio.gather(*(model_registry.probe_model(m) for m in unique))
+        probes = {m: {"ok": ok, "detail": d} for m, (ok, d) in zip(unique, results)}
+    return {
+        "registry": registry,
+        "defaults": model_registry.DEFAULT_CHAINS,
+        "agent_type_roles": model_registry.AGENT_TYPE_ROLES,
+        "unhealthy": model_registry.unhealthy_models(),
+        "probes": probes,
+        "course_models": {
+            ch: c.get('ai_model') for ch, c in courses.items() if c.get('ai_model')
+        },
+    }
 
 
 @app.post("/fetch_marks_list", response_model=FetchMarksListResponse)
@@ -2027,7 +2092,7 @@ async def notify_student_grades_api(
         except Exception as e:
             logging.error("An exception occurred during notify_student_grades: %s", e)
             traceback.print_exc()
-            yield json.dumps({"type": "error", "detail": f"An internal error occurred: {e}"}) + "\n"
+            yield json.dumps({"type": "error", "detail": public_error_message(e)}) + "\n"
 
     return StreamingResponse(_generate(), media_type="application/x-ndjson")
 
@@ -3245,7 +3310,7 @@ async def grade_pdf_assignment(query_body: GradePdfAssignmentRequest, request: R
         except Exception as e:
             logging.error("Error in grade_pdf_assignment stream: %s", e)
             traceback.print_exc()
-            yield json.dumps({"type": "error", "detail": f"An internal error occurred: {e}"}) + "\n"
+            yield json.dumps({"type": "error", "detail": public_error_message(e)}) + "\n"
 
     return StreamingResponse(_generate(), media_type="application/x-ndjson")
 

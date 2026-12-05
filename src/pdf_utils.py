@@ -79,7 +79,7 @@ def is_placeholder_student_id(student_id: str) -> bool:
 
 async def extract_authors_with_gemini(
     pdf_text: str,
-    model_name: str = "gemini-2.5-flash",
+    model_name: str | None = None,
     debug: bool = False,
 ) -> list[str] | tuple[list[str], dict]:
     """Use a small Gemini call to pull author names from cover-page text.
@@ -93,7 +93,7 @@ async def extract_authors_with_gemini(
     diagnostic endpoint to surface what happened end-to-end.
     """
     debug_info = {
-        "model": model_name,
+        "model": model_name or "utility",
         "prompt_chars": 0,
         "llm_raw_response": None,
         "parsed": None,
@@ -105,9 +105,8 @@ async def extract_authors_with_gemini(
         logger.info("Author extraction skipped: empty pdf_text.")
         return ([], debug_info) if debug else []
 
-    # Local import so module-level import doesn't fail in test envs that
-    # mock out vertexai. agent.py calls vertexai.init() at import time.
-    from vertexai.generative_models import GenerativeModel
+    # Local import keeps this module importable without GCP SDKs configured.
+    import model_registry
 
     # Few-shot prompt covering the layouts we see in practice: a separate
     # author line under the title, "by ..." prose, "group members: ..." /
@@ -176,15 +175,18 @@ async def extract_authors_with_gemini(
     }
 
     try:
-        model = GenerativeModel(model_name)
-        response = await asyncio.to_thread(
-            model.generate_content,
+        # model_name (if given) is tried first, then the "utility" role's
+        # fallback chain from model_registry.
+        response, used_model = await model_registry.generate_content(
+            "utility",
             prompt,
-            generation_config={
+            config={
                 "response_mime_type": "application/json",
                 "response_schema": schema,
             },
+            preferred=model_name,
         )
+        debug_info["model"] = used_model
         debug_info["llm_raw_response"] = response.text
         data = json.loads(response.text)
         debug_info["parsed"] = data

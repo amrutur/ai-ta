@@ -126,60 +126,50 @@ class TestExtractAuthorsWithGemini:
         assert await extract_authors_with_gemini("   \n\n  ") == []
 
     @pytest.mark.asyncio
-    @patch("vertexai.generative_models.GenerativeModel")
+    @patch("model_registry.generate_content", new_callable=AsyncMock)
     async def test_parses_structured_output(self, mock_model_cls):
-        instance = MagicMock()
         response = MagicMock()
         response.text = '{"authors": ["Alice Smith", "Bob Jones"]}'
-        instance.generate_content = MagicMock(return_value=response)
-        mock_model_cls.return_value = instance
+        mock_model_cls.return_value = (response, "gemini-test-model")
 
         result = await extract_authors_with_gemini("Title page text...")
         assert result == ["Alice Smith", "Bob Jones"]
 
     @pytest.mark.asyncio
-    @patch("vertexai.generative_models.GenerativeModel")
+    @patch("model_registry.generate_content", new_callable=AsyncMock)
     async def test_strips_blank_authors(self, mock_model_cls):
-        instance = MagicMock()
         response = MagicMock()
         response.text = '{"authors": ["Alice", "", "  ", "Bob"]}'
-        instance.generate_content = MagicMock(return_value=response)
-        mock_model_cls.return_value = instance
+        mock_model_cls.return_value = (response, "gemini-test-model")
 
         assert await extract_authors_with_gemini("Some text") == ["Alice", "Bob"]
 
     @pytest.mark.asyncio
-    @patch("vertexai.generative_models.GenerativeModel")
+    @patch("model_registry.generate_content", new_callable=AsyncMock)
     async def test_swallows_llm_errors(self, mock_model_cls):
-        instance = MagicMock()
-        instance.generate_content = MagicMock(side_effect=RuntimeError("boom"))
-        mock_model_cls.return_value = instance
+        mock_model_cls.side_effect = RuntimeError("boom")
 
         # Don't crash the ingest — return empty list and let caller create a placeholder.
         assert await extract_authors_with_gemini("Some text") == []
 
     @pytest.mark.asyncio
-    @patch("vertexai.generative_models.GenerativeModel")
+    @patch("model_registry.generate_content", new_callable=AsyncMock)
     async def test_swallows_invalid_json(self, mock_model_cls):
-        instance = MagicMock()
         response = MagicMock()
         response.text = "not json at all"
-        instance.generate_content = MagicMock(return_value=response)
-        mock_model_cls.return_value = instance
+        mock_model_cls.return_value = (response, "gemini-test-model")
 
         assert await extract_authors_with_gemini("Some text") == []
 
     @pytest.mark.asyncio
-    @patch("vertexai.generative_models.GenerativeModel")
+    @patch("model_registry.generate_content", new_callable=AsyncMock)
     async def test_prompt_covers_inline_group_members_format(self, mock_model_cls):
         # Smoke test: the prompt explicitly mentions "group members:" /
         # "team members:" / inline-with-title patterns so the LLM doesn't
         # ignore them. We verify that prompt content reaches generate_content.
-        instance = MagicMock()
         response = MagicMock()
         response.text = '{"authors": ["Abigail Smith", "Charlie Brown", "Dana Lee"]}'
-        instance.generate_content = MagicMock(return_value=response)
-        mock_model_cls.return_value = instance
+        mock_model_cls.return_value = (response, "gemini-test-model")
 
         cover_text = (
             "Hydraulically coupled blood pressure recording system: "
@@ -189,7 +179,7 @@ class TestExtractAuthorsWithGemini:
         result = await extract_authors_with_gemini(cover_text)
         assert result == ["Abigail Smith", "Charlie Brown", "Dana Lee"]
 
-        sent_prompt = instance.generate_content.call_args.args[0]
+        sent_prompt = mock_model_cls.call_args.args[1]
         assert "group members:" in sent_prompt.lower()
         assert "by:" in sent_prompt.lower() or "submitted by:" in sent_prompt.lower()
         # The few-shot example covering this exact pattern is included so the
@@ -197,17 +187,15 @@ class TestExtractAuthorsWithGemini:
         assert "Abigail Smith" in sent_prompt or "Hydraulically coupled" in sent_prompt
 
     @pytest.mark.asyncio
-    @patch("vertexai.generative_models.GenerativeModel")
+    @patch("model_registry.generate_content", new_callable=AsyncMock)
     async def test_debug_mode_returns_tuple_with_diagnostics(self, mock_model_cls):
-        instance = MagicMock()
         response = MagicMock()
         response.text = '{"authors": ["Alice"]}'
-        instance.generate_content = MagicMock(return_value=response)
-        mock_model_cls.return_value = instance
+        mock_model_cls.return_value = (response, "gemini-test-model")
 
         authors, debug_info = await extract_authors_with_gemini("text", debug=True)
         assert authors == ["Alice"]
-        assert debug_info['model'].startswith('gemini')
+        assert debug_info['model'] == 'gemini-test-model'
         assert debug_info['prompt_chars'] > 0
         assert debug_info['llm_raw_response'] == '{"authors": ["Alice"]}'
         assert debug_info['parsed'] == {"authors": ["Alice"]}
@@ -222,23 +210,21 @@ class TestExtractAuthorsWithGemini:
         assert debug_info['error'] and "no text" in debug_info['error'].lower()
 
     @pytest.mark.asyncio
-    @patch("vertexai.generative_models.GenerativeModel")
+    @patch("model_registry.generate_content", new_callable=AsyncMock)
     async def test_schema_uses_uppercase_openapi_types(self, mock_model_cls):
         # Vertex's GenerationConfig response_schema uses OpenAPI-style
         # uppercase type names (OBJECT / ARRAY / STRING). Lowercase JSON-
         # Schema strings ('object') crash the SDK with
         # KeyError before generate_content even runs — guard against that
         # regression.
-        instance = MagicMock()
         response = MagicMock()
         response.text = '{"authors": ["X"]}'
-        instance.generate_content = MagicMock(return_value=response)
-        mock_model_cls.return_value = instance
+        mock_model_cls.return_value = (response, "gemini-test-model")
 
         await extract_authors_with_gemini("text")
 
-        gen_kwargs = instance.generate_content.call_args.kwargs
-        cfg = gen_kwargs.get('generation_config') or {}
+        gen_kwargs = mock_model_cls.call_args.kwargs
+        cfg = gen_kwargs.get('config') or {}
         schema = cfg.get('response_schema') or {}
         assert schema.get('type') == 'OBJECT'
         assert schema['properties']['authors']['type'] == 'ARRAY'

@@ -18,6 +18,8 @@ from google.adk import Runner
 from firestore_service import FirestoreSessionService
 from google.genai import types
 
+import model_registry
+
 # ---------------------------------------------------------------------------
 # Prompt-size safety: truncate oversized text to stay within LLM token limits.
 # Gemini allows ~1 048 576 tokens.  1 token ≈ 4 chars.
@@ -70,12 +72,90 @@ _BASE_DELAY = 2  # seconds
 
 def _is_resource_exhausted(exc: Exception) -> bool:
     """Check if an exception is a 429 / RESOURCE_EXHAUSTED error."""
-    # google.api_core.exceptions.ResourceExhausted
-    cls_name = type(exc).__name__
-    if cls_name == "ResourceExhausted":
-        return True
-    msg = str(exc).lower()
-    return "429" in msg or "resource_exhausted" in msg or "resource exhausted" in msg
+    return model_registry.is_resource_exhausted(exc)
+
+
+# Upper bound on model switches per request (guards against a registry
+# misconfiguration bouncing between models forever).
+_MAX_MODEL_SWITCHES = 4
+
+_alerted_models: set[str] = set()
+
+
+def _notify_model_unavailable(model: str, replacement: str | None, exc: Exception) -> None:
+    """Best-effort alert to the platform admin, once per model outage.
+
+    Runs synchronously in a worker thread (SMTP is blocking) and never
+    raises — alerting must not break the request that triggered it.
+    """
+    try:
+        import config
+        from email_service import send_email
+        admin = getattr(config, "admin_email", "")
+        key = getattr(config, "_mail_api_key", None)
+        sender = getattr(config, "_from_email", None)
+        if not (admin and key and sender):
+            return
+        body = (
+            f"The AI-TA server could not use model '{model}'.\n"
+            f"Requests are now falling back to: {replacement or 'NONE — all candidates failed'}.\n\n"
+            f"Error: {exc}\n\n"
+            "Update the model registry with POST /update_global_config "
+            "(field model_registry) or fix project access in Vertex AI."
+        )
+        send_email(key, sender, admin, f"[AI-TA] Model unavailable: {model}", body)
+    except Exception as e:  # noqa: BLE001
+        logging.error("Failed to send model-unavailable alert: %s", e)
+
+
+def _switch_runner_model(runner: Runner, failed_model: str | None, exc: Exception,
+                         tried: list[str]) -> str | None:
+    """Mark *failed_model* unhealthy and point the runner at the next model.
+
+    The agent object is cached per (agent_type, model, course), so mutating
+    ``agent.model`` makes the switch stick for subsequent requests on this
+    runner too — which is what we want for a retired model.
+
+    Concurrent requests on the same runner (e.g. /grade_notebook scoring
+    questions in parallel) can all fail on the same dead model. Only the
+    first one switches; the others see that ``agent.model`` has already
+    moved on and simply retry with it, rather than blaming the new model.
+    """
+    agent_obj = getattr(runner, "agent", None)
+    current = getattr(agent_obj, "model", None)
+    if not isinstance(current, str) or not isinstance(failed_model, str):
+        return None
+    tried.append(failed_model)
+    if current != failed_model and current not in tried:
+        return current  # another request already switched
+    current = failed_model
+    newly = model_registry.mark_unhealthy(current, str(exc))
+    agent_type = agent_type_for_agent_name(getattr(agent_obj, "name", ""))
+    role = model_registry.role_for_agent_type(agent_type)
+    nxt = model_registry.next_model(role, exclude=tried)
+    if newly:
+        logging.error("MODEL_UNAVAILABLE role=%s model=%s -> fallback=%s: %s",
+                      role, current, nxt, exc)
+    # Email at most once per model per process: a course still pinned to a
+    # retired model would otherwise re-alert every UNHEALTHY_TTL_SECONDS.
+    if current not in _alerted_models:
+        _alerted_models.add(current)
+        asyncio.get_running_loop().run_in_executor(
+            None, _notify_model_unavailable, current, nxt, exc)
+    if nxt:
+        agent_obj.model = nxt
+    return nxt
+
+
+def agent_type_for_agent_name(name: str) -> str:
+    """Map an ADK agent name back to its agent_type (see agent._AGENT_CONFIGS)."""
+    return {
+        "instructor_assist_agent": "instructor",
+        "ai_tutor_agent": "student",
+        "ai_scoring_qa_agent": "scoring_qa",
+        "ai_scoring_report_agent": "scoring_report",
+        "ai_scoring_agent": "scoring",
+    }.get(name, "student")
 
 
 async def run_agent_and_get_response(current_session_id: str, user_id: str, content: types.Content, runner: Runner) -> str:
@@ -83,10 +163,16 @@ async def run_agent_and_get_response(current_session_id: str, user_id: str, cont
 
     Retries up to _MAX_RETRIES times with exponential backoff on
     429 / RESOURCE_EXHAUSTED errors from the Vertex AI backend.
+
+    If the model is unavailable (retired / no access), switches the runner's
+    agent to the next model in its role's fallback chain and retries. Raises
+    ``model_registry.ModelUnavailableError`` when no candidate works.
     """
     async with _gemini_semaphore:
-        last_exc: Exception | None = None
-        for attempt in range(_MAX_RETRIES + 1):
+        attempt = 0
+        tried_models: list[str] = []
+        while True:
+            model_used = getattr(getattr(runner, "agent", None), "model", None)
             try:
                 response_stream = runner.run_async(
                     user_id=user_id,
@@ -98,7 +184,9 @@ async def run_agent_and_get_response(current_session_id: str, user_id: str, cont
                 async for event in response_stream:
                     if event.content and event.content.parts:
                         for part in event.content.parts:
-                            text += part.text
+                            if getattr(part, "thought", False) is True:
+                                continue
+                            text += part.text or ""
                     if event.is_final_response():
                         break
 
@@ -111,12 +199,38 @@ async def run_agent_and_get_response(current_session_id: str, user_id: str, cont
                         "Retrying in %ds...",
                         attempt + 1, _MAX_RETRIES + 1, current_session_id, delay,
                     )
-                    last_exc = exc
+                    attempt += 1
                     await asyncio.sleep(delay)
-                else:
-                    raise
-        # Should not reach here, but just in case
-        raise last_exc  # type: ignore[misc]
+                    continue
+                if model_registry.is_model_unavailable(exc):
+                    nxt = None
+                    if len(tried_models) < _MAX_MODEL_SWITCHES:
+                        nxt = _switch_runner_model(runner, model_used, exc, tried_models)
+                    if nxt:
+                        logging.warning("Retrying session %s with fallback model %s",
+                                        current_session_id, nxt)
+                        continue
+                    raise model_registry.ModelUnavailableError(None, tried_models, exc) from exc
+                raise
+
+
+def public_error_message(exc: BaseException) -> str:
+    """Translate an exception into a message safe to show to end users.
+
+    Never includes raw provider errors (which can leak project IDs and are
+    meaningless to students). Unexpected errors get a short reference ID
+    that is logged alongside the full traceback for correlation.
+    """
+    if isinstance(exc, model_registry.ModelUnavailableError) or model_registry.is_model_unavailable(exc):
+        return ("The AI tutor is temporarily unavailable because its AI model could not be reached. "
+                "The platform administrator has been alerted. Please try again later.")
+    if model_registry.is_resource_exhausted(exc):
+        return "The AI service is busy right now. Please wait a minute and try again."
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return "The AI service took too long to respond. Please try again."
+    ref = uuid.uuid4().hex[:8]
+    logging.error("Unhandled error ref=%s: %s", ref, exc, exc_info=exc)
+    return f"An internal error occurred (ref {ref}). Please try again; if it persists, contact your instructor."
 
 
 async def score_question(question: str, answer: str, rubric: str, runner: Runner, session_service: FirestoreSessionService, user_id: str, course_material: str = "") -> tuple[float, str]:
@@ -169,7 +283,8 @@ async def score_question(question: str, answer: str, rubric: str, runner: Runner
 
     except Exception as e:
         logging.error(f"Error in score_question: {e}")
-        raise HTTPException(status_code=500, detail=f"An internal error occurred while scoring: {e}")
+        status = 503 if isinstance(e, model_registry.ModelUnavailableError) else 500
+        raise HTTPException(status_code=status, detail=f"Scoring failed: {public_error_message(e)}")
 
     if not response_text:
         raise HTTPException(status_code=500, detail="Agent failed to generate response")
@@ -273,7 +388,8 @@ async def score_pdf_submission(
 
     except Exception as e:
         logging.error(f"Error in score_pdf_submission: {e}")
-        raise HTTPException(status_code=500, detail=f"An internal error occurred while scoring the PDF: {e}")
+        status = 503 if isinstance(e, model_registry.ModelUnavailableError) else 500
+        raise HTTPException(status_code=status, detail=f"PDF scoring failed: {public_error_message(e)}")
 
     if not response_text:
         raise HTTPException(status_code=500, detail="Scoring agent returned no response for PDF.")

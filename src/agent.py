@@ -24,9 +24,13 @@ import os
 import vertexai
 from google.adk.agents import Agent
 
+import model_registry
+
 vertexai.init(project=os.environ.get("GOOGLE_CLOUD_PROJECT"), location=os.environ.get("REGION"))
 
-DEFAULT_MODEL = "gemini-2.5-pro"
+# Kept for backward compatibility with callers that import it. Model choice
+# is now made per role by model_registry; this is only the tutor default.
+DEFAULT_MODEL = model_registry.DEFAULT_CHAINS["tutor"][0]
 
 # Default value used when a course doesn't yet have course_topics set; keeps
 # the prompt readable instead of leaving an empty noun phrase.
@@ -135,7 +139,7 @@ _AGENT_CONFIGS = {
 
 def create_agent(
     agent_type: str,
-    model: str = DEFAULT_MODEL,
+    model: str | None = None,
     instruction: str | None = None,
     course_handle: str | None = None,
     course_name: str = "",
@@ -146,7 +150,8 @@ def create_agent(
     Args:
         agent_type: One of ``"instructor"``, ``"student"``, ``"scoring_qa"``,
             ``"scoring_report"``, or the legacy ``"scoring"`` alias.
-        model: The Gemini model name.
+        model: The concrete model ID. When omitted, the primary model for
+            the agent type's role is taken from ``model_registry``.
         instruction: Optional per-course override prompt (set via
             /update_course_prompt). When provided, replaces the default
             template — but is *also* run through ``format_prompt`` so the
@@ -156,6 +161,8 @@ def create_agent(
         course_name: Filled into the ``<<course_name>>`` placeholder.
         course_topics: Filled into the ``<<course_topics>>`` placeholder.
     """
+    if not model:
+        model = model_registry.primary_model(model_registry.role_for_agent_type(agent_type))
     key = (agent_type, model, course_handle)
     if key in _agent_cache:
         return _agent_cache[key]
