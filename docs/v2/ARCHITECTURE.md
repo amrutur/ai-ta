@@ -222,6 +222,20 @@ A per-question compatibility shim (`ta.show_teaching_assist_button(...)`) is kep
 
 For sites that already run Jupyter AI 3.x, `jupyter-ai-aita` registers an `AitaPersona(BasePersona)` (entry point `jupyter_ai.personas`). It relays the message plus attached cells to the thread API and streams the reply. It lacks active-cell awareness, so it is secondary to 8.1.
 
+### 8.5 MCP server: bring your own agent
+
+For students (and instructors) who work with Claude Code, Codex, Gemini CLI or another MCP-capable agent, AI-TA is also exposed as a **remote MCP server** at `/v2/mcp` (Streamable HTTP transport, OAuth bearer token = the same device-flow JWT). The course's rules still apply because every tool goes through the same services and authorization as the other clients:
+
+| Tool | Who | Behaviour |
+|---|---|---|
+| `list_assignments`, `get_assignment(id)` | student | Questions, points, objectives; no solutions or rubrics |
+| `get_course_material(query)` | student | RAG excerpts from course materials |
+| `ask_tutor(assignment, question, message, notebook?)` | student | Same thread and turn pipeline as the panel (logged, rate-limited, hint-only policy), so the agent gets the tutor's hint, never the rubric |
+| `submit(assignment, notebook)` / `get_feedback(assignment)` | student | Submission and released grades and feedback |
+| `get_class_insights(assignment)` | instructor | Aggregates from the interaction log (common misconceptions, stuck questions) |
+
+Instructors decide per assignment whether MCP access is allowed (`assignments/{aid}.allow_agents`). Turns made through MCP are tagged `client: mcp` in the interaction log, so instructors can see how agent-assisted work happened. The server is a thin adapter over the thread and assignment services (official `mcp` Python SDK, mounted in the FastAPI app). It adds no new business logic.
+
 ## 9. Conversations, tutoring and grading flow
 
 ### 9.1 Threads
@@ -302,6 +316,7 @@ v1 collections (`courses/{ch}/Notebooks`, `Students`, `pdf_submissions`) are unt
 - **Build on PrairieLearn:** strong on hosted grading and LTI, but it has its own question format and hosting, no in-notebook tutor, and no Colab support. Adopting it means rewriting assignments and dropping the tutoring and Colab goals. We use it as a design reference instead (for example, its AI-grading credit model).
 - **nbgrader as the grading engine:** we read its format but don't run its pipeline. nbgrader needs a shared filesystem (or JupyterHub) and executes code, while our grading is rubric-based through an LLM. A later phase could add autograding with tests in a sandbox (Cloud Run jobs).
 - **PyLTI1p3:** dormant and Django/Flask-only (see §7).
+- **Rely on general coding agents (Claude Code, Codex) instead of a tutor:** they optimise for completing the task, which works against learning, and they know nothing of the course's rubric, materials or policies. They also give instructors no visibility and plug into no grading. AI-TA offers MCP (§8.5) so students who prefer such agents still go through the course's tutor policy and logging.
 - **VS Code only, with a coding-agent-style panel:** VS Code gives the best panel UX, but it would drop Colab (free, zero-install, what students use today) and institution-hosted JupyterHub. The side panel is built for JupyterLab first. VS Code follows as another thin client of the same thread API.
 - **JupyterHub `ltiauthenticator`:** handles login only, with no AGS or NRPS. It's still useful for institutions that put JupyterHub behind their LMS; AI-TA's LTI tool can be added alongside it.
 
