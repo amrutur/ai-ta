@@ -450,13 +450,15 @@ A new service has no environment to lose, so this first deploy uses a complete e
 ### 6. Check
 
 ```bash
-gcloud run services describe $SERVICE --region $REGION --format='value(status.url)'   # must equal $STAGING_URL
+gcloud run services describe $SERVICE --region $REGION --format=json \
+  | python -c 'import json,sys; print(json.load(sys.stdin)["metadata"]["annotations"]["run.googleapis.com/urls"])'
+# must include $STAGING_URL (status.url shows only the older hashed URL; both reach the service)
 gcloud run services logs read $SERVICE --region $REGION --limit 50                      # no startup errors
 curl -s $STAGING_URL/v2/lti/config | python -m json.tool                               # v2 is mounted
 curl -s $STAGING_URL/v2/lti/jwks                                                        # one key: the tool key loaded
 ```
 
-If the URL differs from `$STAGING_URL`, set it with `--update-env-vars AITA_PUBLIC_URL=<url>,OAUTH_REDIRECT_URI=<url>/callback` and update the OAuth client.
+Use `$STAGING_URL` everywhere (OAuth client, LMS tool form), because it is the URL in `AITA_PUBLIC_URL`. If the list does not include it, set the URL it does include with `--update-env-vars AITA_PUBLIC_URL=<url>,OAUTH_REDIRECT_URI=<url>/callback` and update the OAuth client.
 
 Then set up a platform-admin session and an org:
 
