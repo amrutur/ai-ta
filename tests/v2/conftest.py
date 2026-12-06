@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from starlette.middleware.sessions import SessionMiddleware
 
 import config
-from tests.v2.fake_firestore import FakeFirestore, FieldFilter
+from tests.v2.fake_firestore import FakeFirestore, FieldFilter, Increment
 from v2 import authz
 from v2.app import build_router
 from v2.store import Store
@@ -22,7 +22,7 @@ def fdb():
 
 @pytest.fixture
 def store(fdb):
-    return Store(fdb, field_filter=FieldFilter)
+    return Store(fdb, field_filter=FieldFilter, increment=Increment)
 
 
 @pytest.fixture
@@ -58,3 +58,69 @@ def bearer(email: str, name: str = "Test User") -> dict:
 def _signing_key(monkeypatch):
     monkeypatch.setattr(config, "signing_secret_key", "test-secret-key-for-unit-tests-32b!", raising=False)
     monkeypatch.setattr(config, "admin_email", ADMIN, raising=False)
+
+
+# ---------------------------------------------------------------------------
+# LLM and retrieval fakes
+# ---------------------------------------------------------------------------
+
+class FakeLLM:
+    """Scripted stand-in for v2.llm.GenaiLLM that records every request."""
+
+    def __init__(self):
+        from v2.llm import Usage
+        self.reply = ["Good start. ", "Think about joints."]
+        self.stream_error: Exception | None = None
+        self.assessment = ('{"correctness": 0.6, "objectives": ["dof", "bogus"], '
+                           '"misconceptions": ["counts links"], "hint_level": 1, "off_topic": false}')
+        self.assessment_error: Exception | None = None
+        self.grade_reply = "Matches component 1. The total marks is 1.5."
+        self.grade_error_for: str | None = None   # substring of the prompt that triggers an error
+        self.stream_calls: list[dict] = []
+        self.generate_calls: list[dict] = []
+        self.usage = Usage(100, 20, 0, 5)
+
+    async def stream(self, role, system, messages, preferred=None):
+        from v2.llm import StreamEvent
+        self.stream_calls.append({"role": role, "system": system, "messages": messages, "preferred": preferred})
+        if self.stream_error:
+            raise self.stream_error
+        for i, t in enumerate(self.reply):
+            last = i == len(self.reply) - 1
+            yield StreamEvent(t, "fake-tutor", self.usage if last else None)
+
+    async def generate(self, role, system, messages, preferred=None, json_schema=None):
+        from v2.llm import Completion, Usage
+        self.generate_calls.append({"role": role, "system": system, "messages": messages, "schema": json_schema})
+        text = messages[-1].plain_text()
+        if role == "utility":
+            if self.assessment_error:
+                raise self.assessment_error
+            return Completion(self.assessment, "fake-small", Usage(50, 10))
+        if self.grade_error_for and self.grade_error_for in text:
+            raise RuntimeError("boom")
+        return Completion(self.grade_reply, "fake-scorer", Usage(200, 30))
+
+
+RAG_TEXT = "Course notes: a rigid body has six degrees of freedom."
+
+
+@pytest.fixture
+def llm(app):
+    from v2.llm import get_llm, get_retriever
+    fake = FakeLLM()
+    calls = []
+
+    async def retriever(ch, query):
+        calls.append((ch, query))
+        return RAG_TEXT
+
+    fake.rag_calls = calls
+    app.dependency_overrides[get_llm] = lambda: fake
+    app.dependency_overrides[get_retriever] = lambda: retriever
+    return fake
+
+
+def ndjson(resp) -> list[dict]:
+    import json
+    return [json.loads(line) for line in resp.text.splitlines() if line.strip()]

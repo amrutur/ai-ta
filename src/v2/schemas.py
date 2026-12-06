@@ -24,11 +24,15 @@ class OrgCreate(BaseModel):
         return v
 
 
+class Quota(BaseModel):
+    monthly_tokens: int | None = Field(default=None, ge=0, description="None = unlimited")
+
+
 class OrgUpdate(BaseModel):
     name: str | None = None
     status: Literal["pending", "active", "suspended"] | None = None
     plan: str | None = None
-    quota: dict[str, Any] | None = None
+    quota: Quota | None = None
 
 
 class PlatformAdminGrant(BaseModel):
@@ -55,6 +59,8 @@ class CourseUpdate(BaseModel):
     course_topics: str | None = None
     enrollment_mode: Literal["open", "approval", "lti"] | None = None
     isactive_tutor: bool | None = None
+    assessment_enabled: bool | None = Field(
+        default=None, description="Hidden per-turn assessment for analytics (default on)")
 
 
 class MemberSet(BaseModel):
@@ -88,3 +94,31 @@ class AssignmentUpdate(BaseModel):
     title: str | None = None
     status: Literal["draft", "published", "closed"] | None = None
     allow_agents: bool | None = None
+
+
+class ThreadOpen(BaseModel):
+    question_id: str | None = Field(default=None, description="None = general thread for the assignment")
+
+
+_CLIENTS = Literal["jupyterlab", "colab", "jupyter", "vscode", "mcp", "api"]
+
+
+class TutorMessage(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    notebook: dict[str, Any] | None = Field(
+        default=None, description="The student's live notebook (.ipynb JSON); used to snapshot their answer")
+    client: _CLIENTS = "api"
+
+
+class SubmissionCreate(BaseModel):
+    notebook: dict[str, Any]
+    client: _CLIENTS = "api"
+
+
+class GradeRun(BaseModel):
+    students: list[EmailStr] | None = Field(default=None, description="None = every submission")
+    regrade: bool = False
+
+
+class GradeRelease(BaseModel):
+    release: bool = True

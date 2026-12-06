@@ -29,7 +29,8 @@ def approve(client, user_code, decision="approve"):
 @pytest.fixture
 def clock(monkeypatch):
     """Controllable utcnow for device_auth."""
-    t = {"now": dt.datetime(2026, 12, 5, 12, 0, tzinfo=dt.UTC)}
+    # Anchored to real time: issued tokens are verified against the wall clock.
+    t = {"now": dt.datetime.now(dt.UTC).replace(microsecond=0) - dt.timedelta(minutes=1)}
     monkeypatch.setattr(device_auth, "utcnow", lambda: t["now"])
     return t
 

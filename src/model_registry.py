@@ -254,28 +254,85 @@ def _client():
     return _genai_client
 
 
+RETRY_BASE_DELAY_S = 2.0
+_sleep = asyncio.sleep  # patched in tests
+
+
+def _note_unavailable(role: str, model: str, exc: Exception) -> None:
+    if mark_unhealthy(model, str(exc)):
+        logging.error("MODEL_UNAVAILABLE role=%s model=%s: %s", role, model, exc)
+
+
 async def generate_content(role: str, contents: Any, config: Any = None,
-                           preferred: str | None = None) -> tuple[Any, str]:
+                           preferred: str | None = None, max_retries: int = 0) -> tuple[Any, str]:
     """Call ``generate_content`` with fallback across *role*'s chain.
 
-    Returns ``(response, model_used)``. Raises ``ModelUnavailableError`` if
-    every candidate is unavailable; other errors propagate unchanged.
+    Returns ``(response, model_used)``. A 429 is retried on the same model up
+    to *max_retries* times with exponential backoff. Raises
+    ``ModelUnavailableError`` if every candidate is unavailable; other errors
+    propagate unchanged.
     """
     tried: list[str] = []
     last: Exception | None = None
     for model in resolve_chain(role, preferred):
         tried.append(model)
-        try:
-            resp = await _client().aio.models.generate_content(
-                model=model, contents=contents, config=config,
-            )
-            return resp, model
-        except Exception as exc:  # noqa: BLE001
-            if not is_model_unavailable(exc):
-                raise
-            last = exc
-            if mark_unhealthy(model, str(exc)):
-                logging.error("MODEL_UNAVAILABLE role=%s model=%s: %s", role, model, exc)
+        attempt = 0
+        while True:
+            try:
+                resp = await _client().aio.models.generate_content(
+                    model=model, contents=contents, config=config,
+                )
+                return resp, model
+            except Exception as exc:  # noqa: BLE001
+                if is_resource_exhausted(exc) and attempt < max_retries:
+                    await _sleep(RETRY_BASE_DELAY_S * 2 ** attempt)
+                    attempt += 1
+                    continue
+                if not is_model_unavailable(exc):
+                    raise
+                last = exc
+                _note_unavailable(role, model, exc)
+                break
+    raise ModelUnavailableError(role, tried, last)
+
+
+async def generate_content_stream(role: str, contents: Any, config: Any = None,
+                                  preferred: str | None = None, max_retries: int = 2):
+    """Streaming ``generate_content`` with the same fallback as above.
+
+    Yields ``(chunk, model_used)``. Fallback and 429 retries only happen
+    before the first chunk arrives: once text has reached the caller,
+    switching models would produce a spliced reply, so later errors
+    propagate.
+    """
+    tried: list[str] = []
+    last: Exception | None = None
+    for model in resolve_chain(role, preferred):
+        tried.append(model)
+        attempt = 0
+        while True:
+            try:
+                stream = await _client().aio.models.generate_content_stream(
+                    model=model, contents=contents, config=config,
+                )
+                it = stream.__aiter__()
+                first = await it.__anext__()
+            except StopAsyncIteration:
+                return
+            except Exception as exc:  # noqa: BLE001
+                if is_resource_exhausted(exc) and attempt < max_retries:
+                    await _sleep(RETRY_BASE_DELAY_S * 2 ** attempt)
+                    attempt += 1
+                    continue
+                if not is_model_unavailable(exc):
+                    raise
+                last = exc
+                _note_unavailable(role, model, exc)
+                break
+            yield first, model
+            async for chunk in it:
+                yield chunk, model
+            return
     raise ModelUnavailableError(role, tried, last)
 
 

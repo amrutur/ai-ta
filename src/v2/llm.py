@@ -1,0 +1,189 @@
+"""The v2 seam to the language model and to course-material retrieval.
+
+v2 talks to the model directly through ``model_registry`` rather than
+through ADK runners: conversation history lives in v2's own thread store
+(ARCHITECTURE §9.1), streaming yields real token deltas, and every call
+returns its token usage for the ledger (§10).
+
+Route handlers depend on :func:`get_llm` and :func:`get_retriever`, which
+tests override with fakes, so prompt assembly and data flow are tested
+without Vertex AI.
+
+Messages are plain data: ``Message(role, parts)`` with parts
+``{"text": str}`` or ``{"inline_data": {"mime_type": str, "data": base64}}``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import asdict, dataclass, field
+from typing import Any, Protocol
+
+import model_registry
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    thoughts_tokens: int = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens + self.thoughts_tokens
+
+    def to_dict(self) -> dict[str, int]:
+        return {**asdict(self), "total_tokens": self.total_tokens}
+
+    @classmethod
+    def from_genai(cls, meta: Any) -> Usage:
+        def n(attr: str) -> int:
+            v = getattr(meta, attr, None)
+            return int(v) if isinstance(v, (int, float)) else 0
+        return cls(n("prompt_token_count"), n("candidates_token_count"),
+                   n("cached_content_token_count"), n("thoughts_token_count"))
+
+
+@dataclass
+class Message:
+    role: str  # "user" | "model"
+    parts: list[dict] = field(default_factory=list)
+
+    @classmethod
+    def text(cls, role: str, text: str) -> Message:
+        return cls(role, [{"text": text}])
+
+    def plain_text(self) -> str:
+        return "".join(p.get("text", "") for p in self.parts)
+
+
+@dataclass
+class StreamEvent:
+    text: str = ""
+    model: str | None = None
+    usage: Usage | None = None
+
+
+@dataclass
+class Completion:
+    text: str
+    model: str
+    usage: Usage
+
+
+class LLM(Protocol):
+    def stream(self, role: str, system: str, messages: list[Message],
+               preferred: str | None = None) -> AsyncIterator[StreamEvent]: ...
+
+    async def generate(self, role: str, system: str, messages: list[Message],
+                       preferred: str | None = None, json_schema: dict | None = None) -> Completion: ...
+
+
+# ---------------------------------------------------------------------------
+# Vertex AI (google-genai) implementation
+# ---------------------------------------------------------------------------
+
+def _to_genai(messages: list[Message]):
+    from google.genai import types
+    out = []
+    for m in messages:
+        parts = []
+        for p in m.parts:
+            if "text" in p:
+                parts.append(types.Part.from_text(text=p["text"]))
+            elif "inline_data" in p:
+                d = p["inline_data"]
+                parts.append(types.Part.from_bytes(data=base64.b64decode(d["data"]), mime_type=d["mime_type"]))
+        out.append(types.Content(role=m.role, parts=parts))
+    return out
+
+
+def _chunk_text(chunk: Any) -> str:
+    """Visible text of a response chunk (thought parts excluded)."""
+    text = ""
+    for cand in (getattr(chunk, "candidates", None) or [])[:1]:
+        content = getattr(cand, "content", None)
+        for part in (getattr(content, "parts", None) or []):
+            if getattr(part, "thought", False) is True:
+                continue
+            text += getattr(part, "text", None) or ""
+    return text
+
+
+class GenaiLLM:
+    """Real model access with registry fallback and a process-wide concurrency cap."""
+
+    def __init__(self, concurrency: int | None = None):
+        self._sem = asyncio.Semaphore(concurrency or int(os.environ.get("V2_LLM_CONCURRENCY", "8")))
+
+    async def stream(self, role: str, system: str, messages: list[Message],
+                     preferred: str | None = None) -> AsyncIterator[StreamEvent]:
+        config = {"system_instruction": system} if system else None
+        async with self._sem:
+            async for chunk, model in model_registry.generate_content_stream(
+                    role, _to_genai(messages), config=config, preferred=preferred):
+                meta = getattr(chunk, "usage_metadata", None)
+                yield StreamEvent(_chunk_text(chunk), model, Usage.from_genai(meta) if meta else None)
+
+    async def generate(self, role: str, system: str, messages: list[Message],
+                       preferred: str | None = None, json_schema: dict | None = None) -> Completion:
+        config: dict[str, Any] = {}
+        if system:
+            config["system_instruction"] = system
+        if json_schema:
+            config["response_mime_type"] = "application/json"
+            config["response_schema"] = json_schema
+        async with self._sem:
+            resp, model = await model_registry.generate_content(
+                role, _to_genai(messages), config=config or None, preferred=preferred, max_retries=3)
+        meta = getattr(resp, "usage_metadata", None)
+        return Completion(_chunk_text(resp), model, Usage.from_genai(meta) if meta else Usage())
+
+
+_llm: GenaiLLM | None = None
+
+
+def get_llm() -> LLM:
+    global _llm
+    if _llm is None:
+        _llm = GenaiLLM()
+    return _llm
+
+
+# ---------------------------------------------------------------------------
+# Course-material retrieval (RAG)
+# ---------------------------------------------------------------------------
+
+Retriever = Callable[[str, str], Awaitable[str]]
+RAG_TIMEOUT_S = 10.0
+
+
+async def _rag_retrieve(course_handle: str, query: str) -> str:
+    """v1 RAG, bounded in time. Retrieval failure never blocks tutoring."""
+    if not query.strip():
+        return ""
+    try:
+        from rag import retrieve_context
+        return await asyncio.wait_for(retrieve_context(course_handle, query), RAG_TIMEOUT_S) or ""
+    except Exception as e:  # noqa: BLE001
+        logging.warning("RAG retrieval failed for %s: %s", course_handle, e)
+        return ""
+
+
+def get_retriever() -> Retriever:
+    return _rag_retrieve
+
+
+def parse_json(text: str) -> Any:
+    """Parse a JSON reply, tolerating a ```json fence around it."""
+    t = text.strip()
+    if t.startswith("```"):
+        t = t.split("\n", 1)[1] if "\n" in t else ""
+        t = t.rsplit("```", 1)[0]
+    return json.loads(t)

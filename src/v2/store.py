@@ -15,10 +15,12 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-try:  # real client in production; tests use the fake's own FieldFilter
+try:  # real client in production; tests use the fake's own FieldFilter / Increment
     from google.cloud.firestore_v1.base_query import FieldFilter
+    from google.cloud.firestore_v1.transforms import Increment
 except Exception:  # pragma: no cover - only when the SDK is absent
     FieldFilter = None  # type: ignore[assignment]
+    Increment = None  # type: ignore[assignment]
 
 ROLES = ("student", "ta", "instructor")
 MEMBER_STATUSES = ("pending", "active", "removed")
@@ -35,9 +37,10 @@ def norm_email(email: str | None) -> str:
 
 
 class Store:
-    def __init__(self, db: Any, field_filter: Any = None):
+    def __init__(self, db: Any, field_filter: Any = None, increment: Any = None):
         self.db = db
         self._ff = field_filter or FieldFilter
+        self._inc = increment or Increment
 
     # -- helpers -----------------------------------------------------------
 
@@ -203,3 +206,102 @@ class Store:
 
     async def update_device_code(self, device_hash: str, fields: dict) -> None:
         await self._device(device_hash).set(fields, merge=list(fields))
+
+    # -- threads and turns (ARCHITECTURE §9.1) ---------------------------------
+
+    def _thread(self, tid: str):
+        return self.db.collection("threads").document(tid)
+
+    async def get_thread(self, tid: str) -> dict | None:
+        return await self._get(self._thread(tid))
+
+    async def create_thread(self, tid: str, data: dict) -> None:
+        await self._thread(tid).set(data)
+
+    async def update_thread(self, tid: str, fields: dict) -> None:
+        await self._thread(tid).set(fields, merge=list(fields))
+
+    async def list_threads(self, ch: str, aid: str, student: str | None = None) -> list[dict]:
+        q = self._where(self.db.collection("threads"), "course_handle", "==", ch)
+        q = q.where(filter=self._ff("assignment_id", "==", aid))
+        if student:
+            q = q.where(filter=self._ff("student", "==", norm_email(student)))
+        return [s.to_dict() async for s in q.stream()]
+
+    @staticmethod
+    def turn_id(n: int) -> str:
+        return f"{n:06d}"  # zero-padded so document-id order is turn order
+
+    async def put_turn(self, tid: str, n: int, data: dict) -> None:
+        await self._thread(tid).collection("turns").document(self.turn_id(n)).set({**data, "n": n})
+
+    async def update_turn(self, tid: str, n: int, fields: dict) -> None:
+        await self._thread(tid).collection("turns").document(self.turn_id(n)).set(fields, merge=list(fields))
+
+    async def list_turns(self, tid: str) -> list[dict]:
+        turns = [s.to_dict() async for s in self._thread(tid).collection("turns").stream()]
+        return sorted(turns, key=lambda t: t.get("n", 0))
+
+    # -- interaction log (ARCHITECTURE §14) --------------------------------------
+
+    async def log_event(self, data: dict) -> None:
+        await self.db.collection("interaction_events").add({"ts": utcnow(), **data})
+
+    # -- usage ledger (ARCHITECTURE §10) ---------------------------------------
+
+    async def record_usage(self, event: dict, org_key: str, day: str, month: str) -> None:
+        """Append a usage event and bump the daily and monthly rollups.
+
+        ``event`` carries course_handle, purpose and token counts. Rollups use
+        Firestore increments so concurrent requests do not lose updates.
+        """
+        await self.db.collection("usage_events").add(event)
+        inc = self._inc
+        tokens = {k: inc(int(event.get(k) or 0))
+                  for k in ("input_tokens", "output_tokens", "cached_tokens", "total_tokens")}
+        ch = event.get("course_handle") or "_none"
+        purpose = event.get("purpose") or "other"
+        rollup = {
+            **tokens, "calls": inc(1), "org_id": org_key,
+            "by_course": {ch: {"total_tokens": inc(int(event.get("total_tokens") or 0)), "calls": inc(1)}},
+            "by_purpose": {purpose: {"total_tokens": inc(int(event.get("total_tokens") or 0)), "calls": inc(1)}},
+            "updated_at": utcnow(),
+        }
+        await self.db.collection("usage_daily").document(f"{org_key}_{day}").set(
+            {**rollup, "date": day}, merge=True)
+        await self.db.collection("usage_monthly").document(f"{org_key}_{month}").set(
+            {**rollup, "month": month}, merge=True)
+
+    async def get_usage_month(self, org_key: str, month: str) -> dict | None:
+        return await self._get(self.db.collection("usage_monthly").document(f"{org_key}_{month}"))
+
+    async def list_usage_month(self, month: str) -> list[dict]:
+        q = self._where(self.db.collection("usage_monthly"), "month", "==", month)
+        return [s.to_dict() async for s in q.stream()]
+
+    # -- submissions -------------------------------------------------------------
+
+    def _submission(self, ch: str, aid: str, email: str):
+        return self._assignment(ch, aid).collection("submissions").document(norm_email(email))
+
+    async def get_submission(self, ch: str, aid: str, email: str) -> dict | None:
+        return await self._get(self._submission(ch, aid, email))
+
+    async def put_submission(self, ch: str, aid: str, email: str, data: dict) -> None:
+        await self._submission(ch, aid, email).set(data)
+
+    async def update_submission(self, ch: str, aid: str, email: str, fields: dict) -> None:
+        await self._submission(ch, aid, email).set(fields, merge=list(fields))
+
+    async def list_submissions(self, ch: str, aid: str) -> list[dict]:
+        return [s.to_dict() async for s in self._assignment(ch, aid).collection("submissions").stream()]
+
+    async def put_v1_marks(self, ch: str, email: str, nb_id: str, data: dict) -> None:
+        """Mirror a grade into v1's marks location so v1 dashboards show it.
+
+        Only the Notebooks sub-document is written: creating
+        ``Students/{email}`` would make the student an implicit v1 member.
+        """
+        ref = self._course(ch).collection("Students").document(norm_email(email)) \
+            .collection("Notebooks").document(nb_id)
+        await ref.set(data, merge=list(data))

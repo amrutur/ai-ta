@@ -1,16 +1,43 @@
 """Minimal in-memory stand-in for google.cloud.firestore AsyncClient.
 
 Supports what src/v2/store.py uses: collection/document refs (nested),
-get / set (merge=True | [fields]) / update / delete, collection stream,
-and ``where(filter=FieldFilter(...))`` with == / in / array_contains.
+get / set (merge=True deep-merges maps, or merge=[fields]) / update / delete,
+``add`` (auto id), ``Increment`` transforms, collection stream, and
+``where(filter=FieldFilter(...))`` with == / in / array_contains.
 Values are deep-copied on write and read, like a real database.
 """
 
 from __future__ import annotations
 
 import copy
+import itertools
 from dataclasses import dataclass
 from typing import Any
+
+_auto_ids = itertools.count(1)
+
+
+@dataclass
+class Increment:
+    value: float
+
+
+def _resolve(current: Any, new: Any) -> Any:
+    """Apply Increment sentinels in *new* against *current* (no merge)."""
+    if isinstance(new, Increment):
+        return (current if isinstance(current, (int, float)) else 0) + new.value
+    if isinstance(new, dict):
+        cur = current if isinstance(current, dict) else {}
+        return {k: _resolve(cur.get(k), v) for k, v in new.items()}
+    return copy.deepcopy(new)
+
+
+def _deep_merge(current: dict, new: dict) -> None:
+    for k, v in new.items():
+        if isinstance(v, dict) and isinstance(current.get(k), dict):
+            _deep_merge(current[k], v)
+        else:
+            current[k] = _resolve(current.get(k), v)
 
 
 @dataclass
@@ -63,6 +90,11 @@ class CollectionRef:
     def limit(self, n: int):
         return CollectionRef(self.db, self.path, self.filters, n)
 
+    async def add(self, data: dict):
+        ref = self.document(f"auto{next(_auto_ids):08d}")
+        await ref.set(data)
+        return None, ref
+
     @staticmethod
     def _match(data: dict, f: FieldFilter) -> bool:
         v = data
@@ -100,24 +132,25 @@ class DocumentRef:
         return Snapshot(self, copy.deepcopy(self.db.docs.get(self.path)))
 
     async def set(self, data: dict, merge=False) -> None:
-        data = copy.deepcopy(data)
         if merge is False or self.path not in self.db.docs:
             if merge and isinstance(merge, list):
                 data = {k: v for k, v in data.items() if k in merge}
-            self.db.docs[self.path] = data
+            self.db.docs[self.path] = _resolve(None, data)
             return
         current = self.db.docs[self.path]
         if merge is True:
-            current.update(data)
+            _deep_merge(current, data)
         else:
             for k in merge:
                 if k in data:
-                    current[k] = data[k]
+                    current[k] = _resolve(current.get(k), data[k])
 
     async def update(self, data: dict) -> None:
         if self.path not in self.db.docs:
             raise KeyError(f"No document to update: {'/'.join(self.path)}")
-        self.db.docs[self.path].update(copy.deepcopy(data))
+        current = self.db.docs[self.path]
+        for k, v in data.items():
+            current[k] = _resolve(current.get(k), v)
 
     async def delete(self) -> None:
         self.db.docs.pop(self.path, None)

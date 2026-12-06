@@ -1,0 +1,210 @@
+"""Notebook submissions, grading and grade release (ARCHITECTURE §9.3).
+
+A student submits their notebook; the server extracts their answer to every
+question with ``aita_format`` and stores them. Course staff grade
+submissions (streamed progress, like v1 ``/grade_notebook``); students see a
+grade only once the instructor releases it. Phase 6 pushes released grades
+to the LMS via AGS.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+
+from aita_format import Assignment, extract_responses, trim_notebook
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+
+from v2 import grading, usage
+from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
+from v2.llm import LLM, Retriever, get_llm, get_retriever
+from v2.schemas import GradeRelease, GradeRun, SubmissionCreate
+from v2.store import Store, norm_email, utcnow
+
+router = APIRouter(prefix="/courses/{course_handle}/assignments/{assignment_id}", tags=["v2 submissions"])
+
+MAX_ANSWER_CHARS = 50_000
+MAX_SUBMISSION_BYTES = 900_000
+HEARTBEAT_S = 15.0
+_STAFF = ("ta", "instructor")
+
+
+def _cut(s: str, n: int) -> str:
+    return s if len(s) <= n else s[:n] + "\n... [truncated]"
+
+
+async def _assignment(store: Store, ch: str, aid: str, staff: bool) -> dict:
+    doc = await store.get_assignment(ch, aid)
+    if doc is None or (not staff and doc.get("status") not in ("published", "closed")):
+        raise HTTPException(404, f"Assignment '{aid}' not found.")
+    return doc
+
+
+def _summary(sub: dict, staff: bool) -> dict:
+    out = {k: sub.get(k) for k in ("student", "attempt", "submitted_at", "status", "answered", "blank")}
+    grade = sub.get("grade")
+    if grade and (staff or grade.get("released")):
+        out["grade"] = grade if staff else {
+            "total": grade["total"], "max": grade["max"], "graded_at": grade["graded_at"],
+            "questions": {qid: {k: r.get(k) for k in ("marks", "max", "feedback")}
+                          for qid, r in grade["questions"].items()},
+        }
+    elif grade:
+        out["status"] = "submitted"  # an unreleased grade is invisible to the student
+    return out
+
+
+@router.post("/submissions", status_code=201)
+async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
+                 access: CourseAccess = Depends(require_course_role("student")),
+                 principal: Principal = Depends(current_principal),
+                 store: Store = Depends(get_store)):
+    staff = access.role in _STAFF
+    doc = await _assignment(store, course_handle, assignment_id, staff)
+    if doc.get("status") == "closed" and not staff:
+        raise HTTPException(403, "Submissions for this assignment are closed.")
+    assignment = Assignment.from_dict(doc["assignment"])
+    try:
+        nb = trim_notebook(body.notebook, max_text_chars=20_000, max_image_bytes=0)
+        found = extract_responses(nb, assignment)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(422, f"Could not read the notebook: {type(e).__name__}") from None
+
+    responses = {
+        qid: {"text": _cut(r.text, MAX_ANSWER_CHARS), "outputs_text": _cut(r.outputs.text, 20_000),
+              "outputs_error": _cut(r.outputs.error, 5_000)}
+        for qid, r in found.items()
+    }
+    answered = [q.id for q in assignment.questions if q.id in found and not found[q.id].is_blank]
+    blank = [q.id for q in assignment.questions if q.id not in answered]
+    prev = await store.get_submission(course_handle, assignment_id, principal.email) or {}
+    sub = {
+        "student": principal.email, "attempt": int(prev.get("attempt") or 0) + 1,
+        "submitted_at": utcnow(), "client": body.client, "status": "submitted",
+        "assignment_version": doc.get("version", 1),
+        "notebook_sha256": hashlib.sha256(json.dumps(body.notebook, sort_keys=True, default=str).encode()).hexdigest(),
+        "responses": responses, "answered": answered, "blank": blank, "grade": None,
+    }
+    if len(json.dumps(sub, default=str).encode()) > MAX_SUBMISSION_BYTES:
+        raise HTTPException(413, "The submission is too large. Clear large cell outputs and retry.")
+    await store.put_submission(course_handle, assignment_id, principal.email, sub)
+    course = await store.get_course(course_handle) or {}
+    await store.log_event({
+        "type": "submission", "org_id": usage.org_key(course), "course_handle": course_handle,
+        "assignment_id": assignment_id, "student": principal.email, "attempt": sub["attempt"],
+        "client": body.client, "answered": answered, "blank": blank,
+        "notebook_sha256": sub["notebook_sha256"],
+    })
+    return {"attempt": sub["attempt"], "answered": answered, "blank": blank,
+            "unmatched": [q.id for q in assignment.questions if q.id not in found]}
+
+
+@router.get("/submissions")
+async def list_submissions(course_handle: str, assignment_id: str,
+                           _: CourseAccess = Depends(require_course_role("ta")),
+                           store: Store = Depends(get_store)):
+    subs = await store.list_submissions(course_handle, assignment_id)
+    out = []
+    for s in sorted(subs, key=lambda s: s["student"]):
+        row = {k: s.get(k) for k in ("student", "attempt", "submitted_at", "status")}
+        if s.get("grade"):
+            row.update(total=s["grade"]["total"], max=s["grade"]["max"], released=s["grade"]["released"])
+        out.append(row)
+    return {"submissions": out}
+
+
+@router.get("/submissions/me")
+async def my_submission(course_handle: str, assignment_id: str,
+                        _: CourseAccess = Depends(require_course_role("student")),
+                        principal: Principal = Depends(current_principal),
+                        store: Store = Depends(get_store)):
+    sub = await store.get_submission(course_handle, assignment_id, principal.email)
+    if sub is None:
+        raise HTTPException(404, "You have not submitted this assignment.")
+    return _summary(sub, staff=False)
+
+
+@router.get("/submissions/{student}")
+async def get_submission(course_handle: str, assignment_id: str, student: str,
+                         _: CourseAccess = Depends(require_course_role("ta")),
+                         store: Store = Depends(get_store)):
+    sub = await store.get_submission(course_handle, assignment_id, student)
+    if sub is None:
+        raise HTTPException(404, f"No submission from {student}.")
+    return {**_summary(sub, staff=True), "responses": sub.get("responses")}
+
+
+@router.post("/grade")
+async def grade(course_handle: str, assignment_id: str, body: GradeRun,
+                _: CourseAccess = Depends(require_course_role("ta")),
+                principal: Principal = Depends(current_principal),
+                store: Store = Depends(get_store),
+                llm: LLM = Depends(get_llm),
+                retriever: Retriever = Depends(get_retriever)):
+    """Grade submissions; streams NDJSON progress like v1 /grade_notebook.
+
+    Each student is graded in an independent task started before the stream,
+    so a dropped connection does not abort grading.
+    """
+    doc = await _assignment(store, course_handle, assignment_id, staff=True)
+    assignment = Assignment.from_dict(doc["assignment"])
+    course = await store.get_course(course_handle) or {}
+    subs = {s["student"]: s for s in await store.list_submissions(course_handle, assignment_id)}
+    wanted = [norm_email(e) for e in body.students] if body.students else sorted(subs)
+    missing = [e for e in wanted if e not in subs]
+    todo = [e for e in wanted if e in subs and (body.regrade or not subs[e].get("grade"))]
+    skipped = [e for e in wanted if e in subs and e not in todo]
+
+    async def one(email: str):
+        return email, await grading.grade_submission(llm, retriever, store, course, course_handle,
+                                                     assignment_id, assignment, subs[email], principal.email)
+
+    tasks = [asyncio.ensure_future(one(e)) for e in todo]
+
+    async def gen():
+        yield json.dumps({"type": "progress", "message": f"Grading {len(todo)} submission(s); "
+                          f"{len(skipped)} already graded, {len(missing)} not submitted."}) + "\n"
+        results = []
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, timeout=HEARTBEAT_S, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                yield json.dumps({"type": "heartbeat"}) + "\n"
+                continue
+            for t in done:
+                try:
+                    email, g = t.result()
+                except Exception as e:  # noqa: BLE001
+                    logging.error("Grading task failed: %s", e)
+                    yield json.dumps({"type": "progress", "message": "A submission could not be graded."}) + "\n"
+                    continue
+                results.append({"student": email, "total": g["total"], "max": g["max"], "errors": g["errors"]})
+                yield json.dumps({"type": "progress", "message": f"Graded {email}: {g['total']:g}/{g['max']:g}"
+                                  + (f" (errors on {', '.join(g['errors'])})" if g["errors"] else "")}) + "\n"
+        yield json.dumps({"type": "done", "graded": sorted(results, key=lambda r: r["student"]),
+                          "skipped": skipped, "missing": missing}) + "\n"
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@router.post("/grades/release")
+async def release_grades(course_handle: str, assignment_id: str, body: GradeRelease,
+                         _: CourseAccess = Depends(require_course_role("instructor")),
+                         principal: Principal = Depends(current_principal),
+                         store: Store = Depends(get_store)):
+    await _assignment(store, course_handle, assignment_id, staff=True)
+    changed = []
+    for s in await store.list_submissions(course_handle, assignment_id):
+        g = s.get("grade")
+        if g and g.get("released") != body.release:
+            g = {**g, "released": body.release, "released_at": utcnow() if body.release else None}
+            await store.update_submission(course_handle, assignment_id, s["student"], {"grade": g})
+            changed.append(s["student"])
+    course = await store.get_course(course_handle) or {}
+    await store.log_event({"type": "grade_release", "org_id": usage.org_key(course),
+                           "course_handle": course_handle, "assignment_id": assignment_id,
+                           "release": body.release, "students": changed, "by": principal.email})
+    return {"released" if body.release else "withdrawn": changed}

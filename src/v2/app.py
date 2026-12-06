@@ -6,7 +6,16 @@ the FastAPI app, session middleware, Firestore client and services with v1.
 
 from fastapi import APIRouter
 
-from v2 import device_auth, routes_assignments, routes_courses, routes_me, routes_orgs
+from v2 import (
+    device_auth,
+    routes_assignments,
+    routes_courses,
+    routes_me,
+    routes_orgs,
+    routes_submissions,
+    routes_threads,
+    routes_usage,
+)
 
 
 def build_router() -> APIRouter:
@@ -16,4 +25,7 @@ def build_router() -> APIRouter:
     router.include_router(routes_orgs.router)
     router.include_router(routes_courses.router)
     router.include_router(routes_assignments.router)
+    router.include_router(routes_threads.router)
+    router.include_router(routes_submissions.router)
+    router.include_router(routes_usage.router)
     return router

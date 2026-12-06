@@ -287,6 +287,81 @@ class TestGenerateContent:
             ok, _ = await model_registry.probe_model("busy")
         assert ok
 
+    async def test_retries_429_when_asked(self, monkeypatch):
+        monkeypatch.setattr(model_registry, "_sleep", AsyncMock())
+        model_registry.set_overrides({"utility": ["m"]})
+        client = MagicMock()
+        client.aio.models.generate_content = AsyncMock(side_effect=[Exception("429 RESOURCE_EXHAUSTED"), "OK"])
+        with patch.object(model_registry, "_client", return_value=client):
+            assert await model_registry.generate_content("utility", "p", max_retries=2) == ("OK", "m")
+
+
+# ---------------------------------------------------------------------------
+# Streaming with fallback
+# ---------------------------------------------------------------------------
+
+def _stream_of(*chunks, fail_after=None):
+    async def gen():
+        for i, c in enumerate(chunks):
+            if fail_after is not None and i == fail_after:
+                raise RuntimeError("mid-stream")
+            yield c
+    return gen()
+
+
+class TestGenerateContentStream:
+    async def _collect(self, role="tutor", **kw):
+        return [x async for x in model_registry.generate_content_stream(role, "p", **kw)]
+
+    async def test_falls_back_before_first_chunk(self):
+        model_registry.set_overrides({"tutor": ["dead", "alive"]})
+        client = MagicMock()
+        client.aio.models.generate_content_stream = AsyncMock(
+            side_effect=[_not_found("dead"), _stream_of("a", "b")])
+        with patch.object(model_registry, "_client", return_value=client):
+            out = await self._collect()
+        assert out == [("a", "alive"), ("b", "alive")]
+        assert not model_registry.is_healthy("dead")
+
+    async def test_error_on_first_chunk_falls_back(self):
+        model_registry.set_overrides({"tutor": ["dead", "alive"]})
+
+        async def dead_stream():
+            raise _not_found("dead")
+            yield  # pragma: no cover
+
+        client = MagicMock()
+        client.aio.models.generate_content_stream = AsyncMock(side_effect=[dead_stream(), _stream_of("x")])
+        with patch.object(model_registry, "_client", return_value=client):
+            assert await self._collect() == [("x", "alive")]
+
+    async def test_mid_stream_error_propagates(self):
+        model_registry.set_overrides({"tutor": ["m1", "m2"]})
+        client = MagicMock()
+        client.aio.models.generate_content_stream = AsyncMock(return_value=_stream_of("a", "b", fail_after=1))
+        with patch.object(model_registry, "_client", return_value=client):
+            with pytest.raises(RuntimeError, match="mid-stream"):
+                await self._collect()
+        assert client.aio.models.generate_content_stream.await_count == 1
+
+    async def test_429_retried_then_all_dead(self, monkeypatch):
+        sleep = AsyncMock()
+        monkeypatch.setattr(model_registry, "_sleep", sleep)
+        model_registry.set_overrides({"tutor": ["m1"]})
+        client = MagicMock()
+        client.aio.models.generate_content_stream = AsyncMock(
+            side_effect=[Exception("429 RESOURCE_EXHAUSTED"), _not_found("m1")])
+        with patch.object(model_registry, "_client", return_value=client):
+            with pytest.raises(model_registry.ModelUnavailableError):
+                await self._collect()
+        assert sleep.await_count == 1
+
+    async def test_empty_stream(self):
+        client = MagicMock()
+        client.aio.models.generate_content_stream = AsyncMock(return_value=_stream_of())
+        with patch.object(model_registry, "_client", return_value=client):
+            assert await self._collect() == []
+
 
 # ---------------------------------------------------------------------------
 # Persistence

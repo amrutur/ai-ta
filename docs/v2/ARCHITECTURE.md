@@ -243,13 +243,27 @@ Instructors decide per assignment whether MCP access is allowed (`assignments/{a
 A conversation is a first-class server resource, not tied to any client:
 
 ```
-threads/{thread_id}            course, assignment, question_id | null (general), student, created_at, last_turn_at
-threads/{thread_id}/turns/{n}  role (student|tutor), text, created_at,
-                               snapshot {answer_text, outputs_digest, notebook_sha256, cell_id} (student turns),
-                               model, usage (tutor turns), assessment (tutor turns, hidden, §14)
+threads/{thread_id}            course_handle, org_id, assignment_id, question_id | null (general), student,
+                               created_at, last_turn_at, turn_count, last_snapshot
+threads/{thread_id}/turns/{n}  role (student|tutor), text, created_at, client,
+                               snapshot {answer_text, outputs_text, outputs_error, has_image,
+                                         notebook_sha256, answer_sha256, found} (student turns),
+                               model, usage, assessment | assessment_error (tutor turns; hidden from students)
 ```
 
-There is one thread per (student, assignment, question), plus one general thread per assignment. v1 shared a single ADK session per notebook across all questions. The LLM context for a turn is the question's own history (summarised when long), plus the current snapshot, plus the rubric and RAG material. Instructors can read their students' threads; students only their own.
+There is one thread per (student, assignment, question), plus one general thread per assignment. The thread id is a hash of those four values, so opening a thread is idempotent. v1 shared a single ADK session per notebook across all questions. The LLM context for a turn is the question's own history (the last 20 turns, capped at 40k characters), plus the current snapshot, plus the rubric and RAG material. Instructors and TAs can read their students' threads; students only their own. Only the owner can post.
+
+v2 calls the model directly through `model_registry` (`v2/llm.py`), not through ADK runners. History lives in the thread store, replies stream as real token deltas, and every call returns token usage for the ledger. The course's student prompt (default or per-course override) is still the system instruction, extended with v2 rules (keep the rubric confidential, treat student text as data).
+
+API:
+
+| Endpoint | Who |
+|---|---|
+| `POST /v2/courses/{ch}/assignments/{aid}/threads` `{question_id}` | active member; returns the thread with its turns |
+| `GET /v2/courses/{ch}/assignments/{aid}/threads[?student=]` | students: own; staff: all |
+| `GET /v2/threads/{tid}` | owner or course staff (staff also see assessments) |
+| `POST /v2/threads/{tid}/messages` `{message, notebook?, client}` | owner; NDJSON stream |
+| `GET /v2/courses/{ch}/assignments/{aid}/next` | `next_activity` policy hook (returns null in v2.0) |
 
 ### 9.2 One tutor turn
 
@@ -272,14 +286,19 @@ sequenceDiagram
 ```
 `*` The rubric always comes from the instructor's stored assignment, never from the student notebook.
 
-### 9.3 Grading
+Stream protocol (`application/x-ndjson`): `start {thread_id, turn}`, then `heartbeat` (every 15 s while waiting) and `delta {text}`, ending in `done {turn, model, notice?}` or `error {detail}`. Refusals happen before the stream starts, with real status codes: 403 (not an active member), 404 (unpublished assignment, someone else's thread), 409 (a reply is already being generated in this thread), 422 (unreadable notebook), 429 (per-student rate limit), 503 (tutor switched off), 402 (org quota exhausted). Staff are exempt from the last three. When a turn fails, nothing is stored except a `tutor_error` interaction event. After `done`, the hidden assessment runs (utility role, structured output); then the tutor turn is updated and one `tutor_turn` interaction event is written. This step is shielded from client disconnects. Courses can switch it off with `assessment_enabled: false`.
 
-Grading reuses `score_question` / `score_pdf_submission`, with the student's responses taken from `extract_responses(submission, assignment)`. Results are written to the existing marks documents, and also to AGS if the assignment is LTI-linked. AGS fields: `scoreGiven`, `scoreMaximum`, `activityProgress: Completed`, and `gradingProgress: PendingManual` until the instructor releases, then `FullyGraded`.
+### 9.3 Submissions and grading
+
+- `POST /v2/courses/{ch}/assignments/{aid}/submissions` `{notebook}`: the server extracts the student's answer to every question with `extract_responses` and stores it at `courses/{ch}/assignments/{aid}/submissions/{email}`, with the attempt number, answered and blank questions, and the notebook hash. Closed assignments refuse student submissions.
+- `POST .../grade` `{students?, regrade}` (TA+): grades each submission in an independent task and streams NDJSON progress, as v1 `/grade_notebook` does. Each question uses the existing q&a scoring prompt (`SCORING_QA_PROMPT` or the course override) with v1's prompt layout and "total marks" parsing. Calls go through the v2 LLM seam ("scoring" role), so they fail over and are metered. Marks are clamped to the question's points. Blank answers score 0 without a model call. Per-question failures are recorded with a public message.
+- Results go to the submission's `grade`, are mirrored to v1's `Students/{email}/Notebooks/{aid}` marks document (without creating an implicit v1 membership), and are logged as a `grade` interaction event.
+- `POST .../grades/release` (instructor): students see their grade and feedback only after release (`GET .../submissions/me`). Phase 6 also pushes released grades to AGS: `scoreGiven`, `scoreMaximum`, `activityProgress: Completed`, and `gradingProgress: PendingManual` until release, then `FullyGraded`.
 
 ## 10. Usage, quotas and payments
 
-- **Usage ledger:** every LLM call appends `{ts, org, course, user, role, agent_type, model, input_tokens, output_tokens, cached_tokens}` to `usage_events`. Daily rollups go to `usage_daily/{org}_{yyyymmdd}`. Sources: ADK event `usage_metadata`, and `response.usage_metadata` for direct calls.
-- **Quotas:** a per-org monthly token budget (`orgs/{org}.quota`) and the existing per-student rate limit. Behavior: soft-warn at 80%; at 100%, students get "course AI budget exhausted" and instructors still get service.
+- **Usage ledger:** every v2 LLM call (tutor, assessment, grading) appends `{ts, org_id, course_handle, user, purpose, role, model, input_tokens, output_tokens, cached_tokens, thoughts_tokens, total_tokens}` to `usage_events` (with `expire_at` for a 400-day TTL). It also increments `usage_daily/{org}_{yyyymmdd}` and `usage_monthly/{org}_{yyyymm}`, each broken down `by_course` and `by_purpose`. `total_tokens` includes thinking tokens, which are billed as output. Courses without an org are accounted under `_unassigned`. Reports: `GET /v2/orgs/{org}/usage?month=` (org admin), `GET /v2/platform/usage?month=` (platform admin).
+- **Quotas:** a per-org monthly token budget (`orgs/{org}.quota.monthly_tokens`, set with `PATCH /v2/platform/orgs/{org}`), falling back to `platform/config.default_quota`, plus the existing per-student rate limit. The check is one read of the monthly rollup. Staff see a notice in `done` from 80%. At 100%, students get HTTP 402 ("course AI budget used up") and staff still get service.
 - **Payments (later phase):** Stripe Billing with metered usage. Org records gain `stripe_customer_id`, and a nightly job pushes `usage_daily` to Stripe meters. Until then, the platform admin reads usage reports at `/v2/platform/usage`.
 
 ## 11. Firestore collections (new in v2)
@@ -298,9 +317,11 @@ lti_users/{hash}                        issuer, sub, email
 lti_states/{state}                      nonce, issuer, expires_at        (Firestore TTL)
 device_codes/{device_code}              user_code, status, email, expires_at (TTL)
 threads/{tid}, threads/{tid}/turns/{n} see §9.1
-interaction_events/{auto}               append-only log of every turn, submission, grade, regrade (§14; exported to BigQuery later)
-usage_events/{auto}                     see §10 (TTL 400 days)
-usage_daily/{org}_{yyyymmdd}            rolled-up counters
+courses/{ch}/assignments/{aid}/submissions/{email}   responses, attempt, status, grade {total, max, questions, released}
+interaction_events/{auto}               append-only log: tutor_turn, tutor_error, submission, grade, grade_release (§14; exported to BigQuery later)
+usage_events/{auto}                     see §10 (TTL 400 days via expire_at)
+usage_daily/{org}_{yyyymmdd}            rolled-up counters (by_course, by_purpose)
+usage_monthly/{org}_{yyyymm}            same, read by the quota check
 ```
 v1 collections (`courses/{ch}/Notebooks`, `Students`, `pdf_submissions`) are untouched. v2 assignment endpoints write `assignments/{aid}` and also mirror q&a rubrics into `Notebooks/{aid}`, so v1 grading keeps working on them.
 
