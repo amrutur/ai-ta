@@ -36,6 +36,15 @@ def clock(monkeypatch):
     return t
 
 
+def test_verification_uri_uses_public_origin(client, monkeypatch):
+    # Behind Cloud Run the app sees http://; the proxy's scheme, or AITA_PUBLIC_URL, wins.
+    monkeypatch.delenv("AITA_PUBLIC_URL", raising=False)
+    r = client.post("/v2/auth/device", json={"client": "c"}, headers={"x-forwarded-proto": "https"})
+    assert r.json()["verification_uri"] == "https://testserver/v2/auth/activate"
+    monkeypatch.setenv("AITA_PUBLIC_URL", "https://aita.example.org/")
+    assert start(client)["verification_uri"] == "https://aita.example.org/v2/auth/activate"
+
+
 def test_happy_path(client, fdb, clock):
     d = start(client)
     assert re.fullmatch(r"[A-Z]{4}-[A-Z]{4}", d["user_code"])

@@ -119,6 +119,32 @@ Steps 1 to 6 are done in Moodle and AI-TA. Step 7 is the script.
 
    It exits 0 when the token request, roster read, grade-column listing and resend all succeed.
 
+## Against the staging service
+
+Run the walk-through locally first. After that, repeat it against the staging service (docs/DEPLOYMENT.md, "Staging service for v2"). This checks the deployed configuration: `AITA_PUBLIC_URL`, the tool key from Secret Manager, TLS, and the Firestore TTLs.
+
+Cloud Run must reach Moodle: it fetches Moodle's keyset on every launch and requests tokens for grades and rosters. A Moodle on `localhost` is not reachable from Cloud Run, so expose it with an HTTPS tunnel. Use one with a fixed hostname, because the address becomes the LTI issuer and must not change between runs. An ngrok free static domain works:
+
+```bash
+ngrok http 8000 --url=<your-name>.ngrok-free.app
+```
+
+Then make Moodle use that address. At the end of `moodle/config.php`, before `require_once`, add:
+
+```php
+$CFG->wwwroot = 'https://<your-name>.ngrok-free.app';
+$CFG->sslproxy = true;
+```
+
+Open Moodle through the tunnel address from now on. Changes from the local setup:
+
+- **No `host.docker.internal` steps.** The staging URL is public, so leave the cURL blocked hosts list at its default.
+- **Tool form:** use `$STAGING_URL/v2/lti/launch`, `…/login` and `…/jwks` in place of `http://host.docker.internal:8080/…`. `curl $STAGING_URL/v2/lti/config` prints them.
+- **Registration in AI-TA:** use the tunnel address as the issuer and in the three Moodle URLs, for example `https://<your-name>.ngrok-free.app/mod/lti/token.php`. Register against `$STAGING_URL` with the admin token from the staging setup.
+- **Script:** `python scripts/v2_lti_check.py --base $STAGING_URL …`
+
+If ngrok's browser warning page appears on launches, it appears only for browser visits; server-to-server calls from Cloud Run are not affected.
+
 ## Troubleshooting
 
 - **"The LMS refused a service token"**

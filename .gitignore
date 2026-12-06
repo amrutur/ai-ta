@@ -1,6 +1,7 @@
 # Environment variables
 .env
 env.yaml
+env-staging.yaml
 
 # Python cache
 __pycache__/

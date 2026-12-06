@@ -21,7 +21,6 @@ from __future__ import annotations
 import datetime as dt
 import html
 import logging
-import os
 import secrets
 from urllib.parse import urlencode, urlsplit
 
@@ -64,18 +63,7 @@ router = APIRouter(tags=["v2 lti"])
 
 SETUP_AUDIENCE = "aita-lti-setup"
 _page = device_auth._page
-
-
-def public_base(request: Request) -> str:
-    """The tool's public origin: ``AITA_PUBLIC_URL``, else the request's (with
-    the scheme the proxy saw, since Cloud Run terminates TLS)."""
-    env = os.environ.get("AITA_PUBLIC_URL", "").rstrip("/")
-    if env:
-        return env
-    base = str(request.base_url).rstrip("/")
-    if request.headers.get("x-forwarded-proto") == "https" and base.startswith("http://"):
-        base = "https://" + base[7:]
-    return base
+public_base = device_auth.public_base
 
 
 def _state_cookie(state: str) -> str:

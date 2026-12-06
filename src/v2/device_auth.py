@@ -18,6 +18,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import html
+import os
 import secrets
 from urllib.parse import quote
 
@@ -68,6 +69,18 @@ def _as_aware(t: dt.datetime) -> dt.datetime:
     return t if t.tzinfo else t.replace(tzinfo=dt.UTC)
 
 
+def public_base(request: Request) -> str:
+    """The server's public origin: ``AITA_PUBLIC_URL``, else the request's (with
+    the scheme the proxy saw, since Cloud Run terminates TLS)."""
+    env = os.environ.get("AITA_PUBLIC_URL", "").rstrip("/")
+    if env:
+        return env
+    base = str(request.base_url).rstrip("/")
+    if request.headers.get("x-forwarded-proto") == "https" and base.startswith("http://"):
+        base = "https://" + base[7:]
+    return base
+
+
 # ---------------------------------------------------------------------------
 # 1. Device authorization request
 # ---------------------------------------------------------------------------
@@ -93,8 +106,7 @@ async def device_authorization(request: Request, store: Store = Depends(get_stor
         "status": "pending", "client": client, "created_at": now,
         "expires_at": now + device_code_ttl(), "interval": poll_interval(), "last_poll": None,
     })
-    base = str(request.base_url).rstrip("/")
-    verify = f"{base}/v2/auth/activate"
+    verify = f"{public_base(request)}/v2/auth/activate"
     return {
         "device_code": device_code,
         "user_code": user_code,

@@ -363,3 +363,133 @@ AI-TA acts as an LTI 1.3 tool (ARCHITECTURE §7). The steps below are one-time s
 In Moodle, also enable the Assignment and Grade Services, Names and Role Provisioning, and Deep Linking options for the tool. See docs/v2/MOODLE_DEV.md for the complete tool form.
 
 The first time an instructor launches the tool from an LMS course, they can create an AI-TA course or link an existing one. Students who launch before that see a "not set up yet" page. After the course is set up, each launch shows a one-time connect key that the notebook client exchanges for a token.
+
+## Staging service for v2
+
+v2 is tested on a separate Cloud Run service, `ai-ta-v2`, built from the `v2` branch. Production (`ai-ta`, built from `main`) is not touched. Staging has its own Firestore database and bucket, so test orgs, courses, launches and uploads never mix with production data. It uses the same runtime account, secrets, OAuth client and Vertex project as production.
+
+Run these from a clean checkout of the `v2` branch.
+
+### 1. Variables
+
+```bash
+export PROJECT_ID=ai-ta-486602 REGION=asia-south1 SERVICE=ai-ta-v2
+export PROJECT_NUMBER=$(gcloud projects describe $PROJECT_ID --format='value(projectNumber)')
+export RUNTIME_SA=$PROJECT_NUMBER-compute@developer.gserviceaccount.com
+export STAGING_URL=https://$SERVICE-$PROJECT_NUMBER.$REGION.run.app   # Cloud Run's fixed URL form; checked in step 6
+export STAGING_DB=ai-ta-staging STAGING_BUCKET=$PROJECT_ID-staging
+export IMAGE=$REGION-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/$SERVICE
+```
+
+### 2. One-time resources
+
+```bash
+# Firestore database for staging (native mode, same region)
+gcloud firestore databases create --database=$STAGING_DB --location=$REGION --type=firestore-native --project=$PROJECT_ID
+
+# TTLs for LTI login states and nonces, on the staging database
+for c in lti_states lti_nonces; do
+  gcloud firestore fields ttls update expires_at --collection-group=$c --enable-ttl \
+    --database=$STAGING_DB --project=$PROJECT_ID
+done
+
+# Bucket, with browser-upload CORS and the _pending/ cleanup rule (it is new, so there are no rules to merge)
+gcloud storage buckets create gs://$STAGING_BUCKET --location=$REGION --uniform-bucket-level-access --project=$PROJECT_ID
+cat > /tmp/cors.json <<'JSON'
+[{"origin": ["*"], "method": ["PUT", "GET"], "responseHeader": ["Content-Type"], "maxAgeSeconds": 3600}]
+JSON
+cat > /tmp/lifecycle.json <<'JSON'
+{"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1, "matchesPrefix": ["_pending/"]}}]}
+JSON
+gcloud storage buckets update gs://$STAGING_BUCKET --cors-file=/tmp/cors.json --lifecycle-file=/tmp/lifecycle.json
+gcloud storage buckets add-iam-policy-binding gs://$STAGING_BUCKET \
+  --member=serviceAccount:$RUNTIME_SA --role=roles/storage.objectAdmin
+
+# URL signing: the runtime account signs as itself (shared with production; harmless to repeat)
+gcloud iam service-accounts add-iam-policy-binding $RUNTIME_SA \
+  --member=serviceAccount:$RUNTIME_SA --role=roles/iam.serviceAccountTokenCreator --project=$PROJECT_ID
+
+# LTI tool key (shared by staging and, later, production)
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out lti-tool.pem
+gcloud secrets create lti-tool-key --data-file=lti-tool.pem --project=$PROJECT_ID
+gcloud secrets add-iam-policy-binding lti-tool-key --project=$PROJECT_ID \
+  --member=serviceAccount:$RUNTIME_SA --role=roles/secretmanager.secretAccessor
+shred -u lti-tool.pem
+```
+
+The Firestore service account (`SERVICE_ACCOUNT_EMAIL`) reaches the new database if its role is granted at project level, which is the usual case. If v2 calls fail with `PermissionDenied`, grant it `roles/datastore.user` on the project.
+
+### 3. OAuth redirect
+
+In the Google Cloud Console, open APIs & Services → Credentials, then the OAuth client that production uses. Add `$STAGING_URL/callback` (written out in full) to **Authorised redirect URIs**. Browser sign-in, including the device flow's activation page, fails with `redirect_uri_mismatch` without it.
+
+### 4. Environment
+
+Copy production's environment and override what differs on staging:
+
+```bash
+gcloud run services describe ai-ta --region $REGION --format=json \
+  | python scripts/v2_staging_env.py --url $STAGING_URL --database $STAGING_DB --bucket $STAGING_BUCKET \
+      --lti-secret projects/$PROJECT_ID/secrets/lti-tool-key/versions/latest > env-staging.yaml
+```
+
+Read `env-staging.yaml` before deploying. It must still have `ADMIN_EMAIL` and the other production variables. The overrides are `FIRESTORE_DATABASE_ID`, `BUCKET_NAME`, `AITA_BLOB_BUCKET`, `AITA_PUBLIC_URL`, `OAUTH_REDIRECT_URI`, `ENABLE_V2` and `LTI_TOOL_KEY_SECRET`. If the script reports secret references, add the `--update-secrets` flags it prints to the deploy command. `.gitignore` keeps the file out of git.
+
+### 5. Build and deploy
+
+```bash
+TAG=$(git rev-parse --short HEAD)
+gcloud builds submit --tag $IMAGE:$TAG --project=$PROJECT_ID
+gcloud run deploy $SERVICE --image $IMAGE:$TAG --region $REGION --project=$PROJECT_ID \
+  --service-account $RUNTIME_SA --allow-unauthenticated --env-vars-file env-staging.yaml \
+  --memory 2Gi --cpu 2 --timeout 300 --min-instances 0 --max-instances 2
+```
+
+A new service has no environment to lose, so this first deploy uses a complete env file.
+
+### 6. Check
+
+```bash
+gcloud run services describe $SERVICE --region $REGION --format='value(status.url)'   # must equal $STAGING_URL
+gcloud run services logs read $SERVICE --region $REGION --limit 50                      # no startup errors
+curl -s $STAGING_URL/v2/lti/config | python -m json.tool                               # v2 is mounted
+curl -s $STAGING_URL/v2/lti/jwks                                                        # one key: the tool key loaded
+```
+
+If the URL differs from `$STAGING_URL`, set it with `--update-env-vars AITA_PUBLIC_URL=<url>,OAUTH_REDIRECT_URI=<url>/callback` and update the OAuth client.
+
+Then set up a platform-admin session and an org:
+
+```bash
+# 1. Start the device flow; open verification_uri_complete in a browser and sign in as ADMIN_EMAIL
+curl -s -X POST $STAGING_URL/v2/auth/device -H 'Content-Type: application/json' -d '{"client": "curl"}'
+# 2. After approving, exchange the device code for a token
+export ADMIN_TOKEN=$(curl -s -X POST $STAGING_URL/v2/auth/token -d device_code=<device_code> \
+  | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+# 3. Create an org (active at once, because you are a platform admin)
+curl -s -X POST $STAGING_URL/v2/orgs -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"org_id": "devorg", "name": "Dev org"}'
+```
+
+Check media uploads and Vertex access against the staging bucket:
+
+```bash
+GOOGLE_CLOUD_PROJECT=$PROJECT_ID AITA_BLOB_BUCKET=$STAGING_BUCKET python scripts/v2_blob_smoke.py \
+  --token "$(gcloud auth print-access-token)" --sign-as $RUNTIME_SA
+```
+
+Signing as `$RUNTIME_SA` from your machine needs your user to have Token Creator on that account too. If it fails on signing, every other step's result still counts.
+
+For the LTI test against staging, see docs/v2/MOODLE_DEV.md, "Against the staging service".
+
+### Redeploying staging
+
+Build a new tag and deploy only the image. Do not pass env flags, so the environment is kept:
+
+```bash
+TAG=$(git rev-parse --short HEAD)
+gcloud builds submit --tag $IMAGE:$TAG --project=$PROJECT_ID
+gcloud run deploy $SERVICE --image $IMAGE:$TAG --region $REGION --project=$PROJECT_ID
+```
+
+To change one variable, use `--update-env-vars KEY=VALUE`. To stop paying for staging, the service scales to zero, so leaving it costs only storage. Delete it with `gcloud run services delete $SERVICE --region $REGION`.
