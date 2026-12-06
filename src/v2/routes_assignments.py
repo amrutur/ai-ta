@@ -23,7 +23,7 @@ from aita_format import items as fmt_items
 from fastapi import APIRouter, Depends, HTTPException
 
 from platform_config import get as cfg
-from v2 import bridge
+from v2 import bridge, processor
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.blobstore import BlobStorage, get_blob_storage
 from v2.routes_blobs import USABLE, blob_path, limits_for
@@ -79,10 +79,11 @@ async def _publish_media(store: Store, storage: BlobStorage, ch: str, found: dic
         raise HTTPException(413, "The course's media storage is full; ask the platform operator.")
     for m in new:
         await storage.put(blob_path(course, ch, m.sha256), m.data, m.mime)
-        await store.put_blob(ch, m.sha256, {
-            "sha256": m.sha256, "kind": "image", "content_type": m.mime, "name": "", "size": len(m.data),
-            "status": "uploaded", "uploaders": [email], "public": True, "info": {},
-            "created_at": utcnow(), "created_by": email, "uploaded_at": utcnow()})
+        meta = {"sha256": m.sha256, "kind": "image", "content_type": m.mime, "name": "", "size": len(m.data),
+                "status": "uploaded", "uploaders": [email], "public": True, "info": {},
+                "created_at": utcnow(), "created_by": email, "uploaded_at": utcnow()}
+        await store.put_blob(ch, m.sha256, meta)
+        await processor.process(store, storage, course, ch, meta, limits, data=m.data)
     if new:
         await store.add_course_storage(ch, sum(len(m.data) for m in new))
     for sha, meta in metas.items():

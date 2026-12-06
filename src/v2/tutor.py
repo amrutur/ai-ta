@@ -215,8 +215,9 @@ def current_message(question: Question | None, snapshot: Snapshot | None, messag
                     attachments: list[dict] | None = None) -> Message:
     """The volatile tail: earlier answers, the student's answer as of now, and their message.
 
-    *attachments* are ``{"kind", "name", "part"}``; ``part`` is a ``file_data``
-    part the model can read, or None for media not yet processed (step 4).
+    *attachments* are ``{"kind", "name", "note", "parts"}`` from
+    ``processor.model_parts``: ``note`` describes the file, ``parts`` are what
+    the model is shown (file parts, or a LiDAR summary and rendered views).
     """
     sec: list[str] = []
     if prior:
@@ -236,15 +237,14 @@ def current_message(question: Question | None, snapshot: Snapshot | None, messag
                 sec.append("{The cell results are} " + _cut(canonical_json(snapshot.results), _t().output_chars))
     sec.append("{Student's comment is} " + message)
     if attachments:
-        names = [f"{a['kind']} {a.get('name') or ''}".strip()
-                 + ("" if a.get("part") else " (cannot be viewed yet)") for a in attachments]
-        sec.append("{The student attached} " + "; ".join(names))
+        sec.append("{The student attached} " + "; ".join(a["note"] for a in attachments))
     parts: list[dict] = [{"text": "\n\n".join(sec)}]
     if snapshot is not None and snapshot.image:
         parts.append({"inline_data": snapshot.image})
     if snapshot is not None:
         parts.extend(snapshot.media)
-    parts.extend(a["part"] for a in attachments or [] if a.get("part"))
+    for a in attachments or []:
+        parts.extend(a["parts"])
     return Message("user", parts)
 
 

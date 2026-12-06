@@ -1,7 +1,8 @@
 """Content-addressed blob store endpoints (ARCHITECTURE §15.3).
 
     POST /v2/courses/{ch}/blobs:check                  which files the server lacks -> signed upload URLs
-    POST /v2/courses/{ch}/blobs/{sha256}/complete      verify an upload and move it into place
+    POST /v2/courses/{ch}/blobs/{sha256}/complete      verify an upload, move it into place, process it
+    POST /v2/courses/{ch}/blobs/{sha256}/process       re-run the media processor (staff)
     GET  /v2/courses/{ch}/blobs/{sha256}               metadata and a short-lived download URL
     GET  /v2/courses/{ch}/media-limits                 effective limits and storage used
     PUT  /v2/courses/{ch}/media-limits                 per-course override (platform admin only)
@@ -9,7 +10,8 @@
 Blob metadata lives at ``courses/{ch}/blobs/{sha256}``:
 ``{sha256, kind, content_type, name, size, status, uploaders, public, info}``.
 ``status`` is ``pending`` until an upload is verified, then ``uploaded``;
-the media processor (step 4) marks it ``ready`` with model-ready derivatives.
+the media processor (``v2.processor``) then marks it ``ready`` with
+model-ready derivatives, or ``failed`` with the reason (the blob stays stored).
 
 A student may read a blob they uploaded (or proved they hold by checking
 its hash) and instructor media published with an assignment; staff may
@@ -23,7 +25,7 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException
 
 from platform_config import get as cfg
-from v2 import usage
+from v2 import avinfo, processor, usage
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role, require_platform_admin
 from v2.blobstore import BlobStorage, get_blob_storage
 from v2.media import MediaError, check_content, check_size, classify, effective_limits
@@ -32,11 +34,8 @@ from v2.store import Store, utcnow
 
 router = APIRouter(prefix="/courses/{course_handle}", tags=["v2 blobs"])
 _STAFF = ("ta", "instructor")
-USABLE = ("uploaded", "ready")
-
-
-def blob_path(course: dict, ch: str, sha: str) -> str:
-    return f"{usage.org_key(course)}/{ch}/blobs/{sha}"
+USABLE = ("uploaded", "ready", "failed")  # verified and stored (processing state aside)
+blob_path = processor.blob_path
 
 
 def pending_path(course: dict, ch: str, sha: str, upload_id: str) -> str:
@@ -50,7 +49,7 @@ def can_read(meta: dict | None, email: str, staff: bool) -> bool:
 
 
 def public_meta(meta: dict) -> dict:
-    return {k: meta.get(k) for k in ("sha256", "kind", "content_type", "name", "size", "status", "info")}
+    return {k: meta.get(k) for k in ("sha256", "kind", "content_type", "name", "size", "status", "info", "error")}
 
 
 async def _course(store: Store, ch: str) -> dict:
@@ -146,6 +145,8 @@ async def complete_upload(course_handle: str, sha256: str, body: BlobComplete,
         info = check_content(meta["kind"], meta["content_type"], meta.get("name", ""), head, limits)
         if await storage.sha256(pending) != sha:
             raise MediaError(422, "The uploaded bytes do not match the sha256 they were checked under.")
+        if meta["kind"] in ("video", "audio"):
+            info.update(await _check_duration(storage, pending, meta, st["size"], limits))
     except MediaError as e:
         await storage.delete(pending)
         raise HTTPException(e.status, str(e)) from None
@@ -155,7 +156,39 @@ async def complete_upload(course_handle: str, sha256: str, body: BlobComplete,
               "uploaders": [*(meta.get("uploaders") or []), principal.email]}
     await store.update_blob(course_handle, sha, fields)
     await store.add_course_storage(course_handle, st["size"])
-    return public_meta({**meta, **fields})
+    meta = {**meta, **fields}
+    meta.update(await processor.process(store, storage, course, course_handle, meta, limits))
+    return public_meta(meta)
+
+
+async def _check_duration(storage: BlobStorage, path: str, meta: dict, size: int, limits) -> dict:
+    """Duration from the container header. Long video is clipped for the
+    model; long audio cannot be, so it is refused."""
+    async def read(start: int, length: int) -> bytes:
+        return await storage.read(path, length, start) or b""
+    seconds = await avinfo.duration(meta["content_type"], read, size)
+    lim = getattr(limits, meta["kind"])
+    if meta["kind"] == "audio" and lim.max_seconds:
+        if seconds is None:
+            raise MediaError(415, "Could not read the audio's duration from its header.")
+        if seconds > lim.max_seconds:
+            raise MediaError(413, f"The audio is {seconds:.0f} s long; the limit is {lim.max_seconds:g} s.")
+    return {"duration_s": round(seconds, 3)} if seconds is not None else {}
+
+
+@router.post("/blobs/{sha256}/process")
+async def reprocess(course_handle: str, sha256: str,
+                    _: CourseAccess = Depends(require_course_role("ta")),
+                    store: Store = Depends(get_store),
+                    storage: BlobStorage = Depends(get_blob_storage)):
+    """Re-run the media processor, e.g. after a failure or a change of limits."""
+    meta = await store.get_blob(course_handle, sha256.lower())
+    if meta is None or meta.get("status") not in USABLE:
+        raise HTTPException(404, "Blob not found.")
+    course = await _course(store, course_handle)
+    meta.update(await processor.process(store, storage, course, course_handle, meta,
+                                        await limits_for(store, course)))
+    return public_meta(meta)
 
 
 @router.get("/blobs/{sha256}")
@@ -169,9 +202,14 @@ async def get_blob(course_handle: str, sha256: str,
     if not can_read(meta, principal.email, access.role in _STAFF):
         raise HTTPException(404, "Blob not found.")
     course = await _course(store, course_handle)
-    url = await storage.download_url(blob_path(course, course_handle, sha), cfg().blobs.download_url_ttl_s,
-                                     meta.get("name") or None)
-    return {**public_meta(meta), "download_url": url}
+    ttl = cfg().blobs.download_url_ttl_s
+    url = await storage.download_url(blob_path(course, course_handle, sha), ttl, meta.get("name") or None)
+    derived = meta.get("derived") or {}
+    files = {m["name"]: m["path"] for m in derived.get("model") or []}
+    if derived.get("canonical"):
+        files["canonical.ply"] = derived["canonical"]
+    return {**public_meta(meta), "download_url": url, "summary": derived.get("summary"),
+            "derived": {n: await storage.download_url(p, ttl, n) for n, p in files.items()}}
 
 
 @router.get("/media-limits")

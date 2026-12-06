@@ -30,7 +30,7 @@ class BlobStorage(Protocol):
     async def upload_url(self, path: str, content_type: str, ttl_s: int) -> dict: ...
     async def download_url(self, path: str, ttl_s: int, filename: str | None = None) -> str: ...
     async def stat(self, path: str) -> dict | None: ...           # {"size", "content_type"}
-    async def read(self, path: str, length: int | None = None) -> bytes | None: ...
+    async def read(self, path: str, length: int | None = None, start: int = 0) -> bytes | None: ...
     async def sha256(self, path: str) -> str | None: ...
     async def put(self, path: str, data: bytes, content_type: str) -> None: ...
     async def copy(self, src: str, dst: str) -> None: ...
@@ -85,11 +85,13 @@ class GCSBlobStorage:
         b = await asyncio.to_thread(self._bucket.get_blob, path)
         return None if b is None else {"size": int(b.size or 0), "content_type": b.content_type or ""}
 
-    async def read(self, path: str, length: int | None = None) -> bytes | None:
+    async def read(self, path: str, length: int | None = None, start: int = 0) -> bytes | None:
         from google.api_core.exceptions import NotFound
+        if length == 0:
+            return b""
         try:
-            end = None if length is None else max(length - 1, 0)
-            return await asyncio.to_thread(self._bucket.blob(path).download_as_bytes, start=0, end=end)
+            end = None if length is None else start + length - 1
+            return await asyncio.to_thread(self._bucket.blob(path).download_as_bytes, start=start, end=end)
         except NotFound:
             return None
 
@@ -147,10 +149,10 @@ class MemoryBlobStorage:
         o = self.objects.get(path)
         return None if o is None else {"size": len(o[0]), "content_type": o[1]}
 
-    async def read(self, path: str, length: int | None = None) -> bytes | None:
+    async def read(self, path: str, length: int | None = None, start: int = 0) -> bytes | None:
         self.reads += 1
         o = self.objects.get(path)
-        return None if o is None else (o[0] if length is None else o[0][:length])
+        return None if o is None else (o[0][start:] if length is None else o[0][start:start + length])
 
     async def sha256(self, path: str) -> str | None:
         o = self.objects.get(path)

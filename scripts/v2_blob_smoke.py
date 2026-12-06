@@ -7,7 +7,10 @@ wrote. Checks, each reported separately:
 
 1. put / stat / ranged read / streamed sha256 / copy / delete with the server's credentials;
 2. a signed PUT URL (what clients upload to) and a signed GET URL;
-3. Vertex reading the image straight from the bucket as a ``file_data`` part.
+3. Vertex reading the image straight from the bucket as a ``file_data`` part;
+4. (with ffmpeg) a 20 s video, red then blue: its duration read from the bucket
+   with ranged reads, and Vertex shown only the first 8 s at low resolution
+   (``video_metadata.end_offset``), which must answer "red".
 
 Signing needs a service-account identity: on Cloud Run the runtime account
 (with ``roles/iam.serviceAccountTokenCreator`` on itself). Locally, pass a user
@@ -27,7 +30,24 @@ import uuid
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from v2 import avinfo  # noqa: E402
 from v2.blobstore import GCSBlobStorage, bucket_name  # noqa: E402
+
+
+def red_then_blue_mp4() -> bytes | None:
+    import shutil
+    import subprocess
+    import tempfile
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return None
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "v.mp4")
+        subprocess.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=160x120:d=10:r=5",
+                        "-f", "lavfi", "-i", "color=blue:s=160x120:d=10:r=5", "-filter_complex",
+                        "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]", "-pix_fmt", "yuv420p", out], check=True)
+        with open(out, "rb") as f:
+            return f.read()
 
 
 def png() -> bytes:
@@ -61,7 +81,8 @@ async def main(bucket: str, skip_model: bool, token: str | None, sign_as: str | 
     s = GCSBlobStorage(bucket, credentials=creds, project=os.environ.get("GOOGLE_CLOUD_PROJECT"), sign_as=sign_as)
     data, base = png(), f"_smoke/{uuid.uuid4().hex}"
     digest = hashlib.sha256(data).hexdigest()
-    a, b, c = f"{base}/a.png", f"{base}/blobs/{digest}", f"{base}/signed.png"
+    a, b, c, v = f"{base}/a.png", f"{base}/blobs/{digest}", f"{base}/signed.png", f"{base}/v.mp4"
+    video = red_then_blue_mp4()
     failures = 0
     try:
         await s.put(a, data, "image/png")
@@ -85,6 +106,15 @@ async def main(bucket: str, skip_model: bool, token: str | None, sign_as: str | 
         except Exception as e:  # noqa: BLE001
             failures += not step("signed URLs", False, f"{type(e).__name__}: {e}"[:300])
 
+        if video is not None:
+            await s.put(v, video, "video/mp4")
+
+            async def read(start, length):
+                return await s.read(v, length, start) or b""
+            seconds = await avinfo.duration("video/mp4", read, len(video))
+            failures += not step("video duration via ranged reads", seconds is not None and abs(seconds - 20) < 0.5,
+                                 f"{seconds}")
+
         if not skip_model:
             os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "true")
             os.environ.setdefault("GOOGLE_CLOUD_LOCATION", "global")
@@ -98,8 +128,21 @@ async def main(bucket: str, skip_model: bool, token: str | None, sign_as: str | 
                                      f"{out.model}: {out.text.strip()[:120]}")
             except Exception as e:  # noqa: BLE001
                 failures += not step("Vertex reads gs:// image", False, f"{type(e).__name__}: {e}"[:300])
+            if video is not None:
+                try:
+                    msg = Message("user", [
+                        {"text": "What colour fills the screen in this video? One word."},
+                        {"file_data": {"file_uri": s.uri(v), "mime_type": "video/mp4"},
+                         "video_metadata": {"fps": 1, "end_offset": "8s"}, "media_resolution": "low"}])
+                    out = await GenaiLLM().generate("utility", "Answer briefly.", [msg])
+                    text = out.text.lower()
+                    failures += not step("Vertex video clipped to 8 s at low resolution",
+                                         "red" in text and "blue" not in text,
+                                         f"{out.model}: {out.text.strip()[:80]} usage={out.usage}")
+                except Exception as e:  # noqa: BLE001
+                    failures += not step("Vertex video", False, f"{type(e).__name__}: {e}"[:300])
     finally:
-        for p in (a, b, c):
+        for p in (a, b, c, v):
             await s.delete(p)
     print(f"cleaned up gs://{bucket}/{base}/")
     return 1 if failures else 0

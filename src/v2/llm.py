@@ -91,6 +91,21 @@ class LLM(Protocol):
 # Vertex AI (google-genai) implementation
 # ---------------------------------------------------------------------------
 
+_RESOLUTION = {"low": "MEDIA_RESOLUTION_LOW", "medium": "MEDIA_RESOLUTION_MEDIUM", "high": "MEDIA_RESOLUTION_HIGH"}
+
+
+def _file_part(types, p: dict):
+    """A blob-store file part, with optional ``video_metadata`` ({fps,
+    start_offset, end_offset}) and ``media_resolution`` (low/medium/high)."""
+    d = p["file_data"]
+    kw: dict = {"file_data": types.FileData(file_uri=d["file_uri"], mime_type=d["mime_type"])}
+    if p.get("video_metadata"):
+        kw["video_metadata"] = types.VideoMetadata(**p["video_metadata"])
+    if p.get("media_resolution") in _RESOLUTION:
+        kw["media_resolution"] = types.PartMediaResolution(level=_RESOLUTION[p["media_resolution"]])
+    return types.Part(**kw)
+
+
 def _to_genai(messages: list[Message]):
     from google.genai import types
     out = []
@@ -103,8 +118,7 @@ def _to_genai(messages: list[Message]):
                 d = p["inline_data"]
                 parts.append(types.Part.from_bytes(data=base64.b64decode(d["data"]), mime_type=d["mime_type"]))
             elif "file_data" in p:
-                d = p["file_data"]
-                parts.append(types.Part.from_uri(file_uri=d["file_uri"], mime_type=d["mime_type"]))
+                parts.append(_file_part(types, p))
         out.append(types.Content(role=m.role, parts=parts))
     return out
 

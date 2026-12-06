@@ -91,6 +91,7 @@ blobs:
   max_files_per_check: 50      # files per blobs:check request
   sniff_bytes: 65536           # bytes read to check a file's type and LiDAR header
   publish_max_image_mb: 10     # instructor images larger than this are dropped at publish
+  lidar_view_px: 768           # size of the rendered point-cloud views sent to the model
 
 media_limits:
   # Defaults for uploads (phase 4b step 3). Sizes in MB.
@@ -101,12 +102,13 @@ media_limits:
   video:
     types: [video/mp4, video/webm, video/quicktime]
     max_mb: 100
-    max_seconds: 120
+    max_seconds: 120           # longer videos are accepted; the model sees the first max_seconds
     model_fps: 1               # frames sampled per second for the model
+    model_resolution: low      # per-frame media resolution (low: ~60 tokens/frame, measured)
   audio:
     types: [audio/wav, audio/mpeg, audio/mp4, audio/ogg, audio/flac]
     max_mb: 25
-    max_seconds: 600
+    max_seconds: 600           # longer audio is refused (it cannot be clipped without re-encoding)
   lidar:
     types: [ply, pcd, las, laz]  # stored as binary little-endian PLY; others are converted
     max_mb: 50

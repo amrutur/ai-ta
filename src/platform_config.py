@@ -22,7 +22,7 @@ import copy
 import logging
 import os
 import pathlib
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -101,6 +101,7 @@ class Blobs(_Section):
     max_files_per_check: int = Field(ge=1, le=500)
     sniff_bytes: int = Field(ge=1024, le=10_000_000)
     publish_max_image_mb: float = Field(gt=0)
+    lidar_view_px: int = Field(ge=128, le=4096)
 
 
 class Quota(_Section):
@@ -120,6 +121,7 @@ class MediaKind(_Section):
     max_points: int | None = Field(default=None, gt=0)
     model_max_px: int | None = Field(default=None, gt=0)
     model_fps: float | None = Field(default=None, gt=0)
+    model_resolution: Literal["low", "medium", "high"] | None = None
 
 
 class MediaLimits(_Section):

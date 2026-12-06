@@ -3,6 +3,7 @@ limits, instructor media at publish, and media in tutor turns (ARCHITECTURE §15
 
 import base64
 import hashlib
+import io
 import struct
 
 import pytest
@@ -12,8 +13,25 @@ from tests.v2.test_threads import AID, CH, PROF, STUD, STUD2, TA, md, notebook, 
 from tests.v2.test_threads import setup as _setup  # noqa: F401  (autouse: course + published assignment)
 from tests.v2.test_workspace import WS, answer_cell, cell, student_nb, sync
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00pixels" * 64
-MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 200
+
+def png(w=40, h=30, colour="red") -> bytes:
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), colour).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def mp4(seconds: float, timescale: int = 1000) -> bytes:
+    """ftyp, mdat, then moov/mvhd at the end (as phones write it)."""
+    def box(kind, body):
+        return struct.pack(">I4s", 8 + len(body), kind) + body
+    mvhd = box(b"mvhd", b"\x00\x00\x00\x00" + struct.pack(">IIII", 0, 0, timescale, int(seconds * timescale))
+               + b"\x00" * 80)
+    return box(b"ftyp", b"mp42\x00\x00\x00\x00mp42isom") + box(b"mdat", b"\x00" * 4000) + box(b"moov", mvhd)
+
+
+PNG = png()
+MP4 = mp4(300)
 CHECK, BASE = f"/v2/courses/{CH}/blobs:check", f"/v2/courses/{CH}/blobs"
 
 
@@ -62,7 +80,7 @@ def upload(client, blobs, data, content_type="image/png", name="x.png", who=STUD
 
 def test_upload_verify_and_deduplicate(client, blobs, fdb):
     r = upload(client, blobs, PNG)
-    assert r.status_code == 200 and r.json()["status"] == "uploaded" and r.json()["kind"] == "image"
+    assert r.status_code == 200 and r.json()["status"] == "ready" and r.json()["kind"] == "image"
     final = f"iisc/{CH}/blobs/{sha(PNG)}"
     assert list(blobs.objects) == [final]  # staging copy removed
     assert fdb.docs[("courses", CH)]["storage_bytes"] == len(PNG)
@@ -73,7 +91,7 @@ def test_upload_verify_and_deduplicate(client, blobs, fdb):
     assert fdb.docs[("courses", CH)]["storage_bytes"] == len(PNG)
     # A late /complete for an already verified blob just succeeds.
     r = client.post(f"{BASE}/{sha(PNG)}/complete", headers=bearer(STUD), json={"upload_id": "late-upload-1"})
-    assert r.status_code == 200 and r.json()["status"] == "uploaded"
+    assert r.status_code == 200 and r.json()["status"] == "ready"
 
 
 def test_upload_url_targets_a_pending_path(client):
@@ -215,7 +233,7 @@ def test_instructor_images_become_public_blobs(client, blobs, fdb):
     assert r.json()["media"] == {"_preamble": [s, s]}
     assert blobs.objects[f"iisc/{CH}/blobs/{s}"][0] == PNG
     meta = fdb.docs[("courses", CH, "blobs", s)]
-    assert meta["public"] and meta["status"] == "uploaded" and meta["kind"] == "image"
+    assert meta["public"] and meta["status"] == "ready" and meta["kind"] == "image"
     rel = fdb.docs[("courses", CH, "assignments", "hw2", "release", "current")]
     assert base64.b64encode(PNG).decode() not in str(rel)
     # Plain clients get the bytes back; smart clients get references.
@@ -252,8 +270,10 @@ def test_attachments_reach_the_model_by_reference(client, blobs, llm, fdb):
     msg = llm.stream_calls[0]["messages"][-1]
     assert {"file_data": {"file_uri": f"gs://test-bucket/iisc/{CH}/blobs/{sha(PNG)}",
                           "mime_type": "image/png"}} in msg.parts
-    assert "{The student attached} image my-arm.png; video run.mp4 (cannot be viewed yet)" in msg.plain_text()
-    assert len(msg.parts) == 2  # the video waits for the media processor (step 4)
+    assert "{The student attached} image my-arm.png; video run.mp4 (300 s; the first 120 s are shown)" in msg.plain_text()
+    assert msg.parts[-1] == {"file_data": {"file_uri": f"gs://test-bucket/iisc/{CH}/blobs/{sha(MP4)}",
+                                           "mime_type": "video/mp4"},
+                             "video_metadata": {"fps": 1.0, "end_offset": "120s"}, "media_resolution": "low"}
     turn = fdb.dump("threads", tid, "turns", "000001")
     assert [a["kind"] for a in turn["attachments"]] == ["image", "video"]
 

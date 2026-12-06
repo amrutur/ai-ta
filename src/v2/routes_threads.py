@@ -33,7 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from platform_config import get as cfg
-from v2 import cache, policy, tutor, usage, workspace
+from v2 import cache, policy, processor, tutor, usage, workspace
 from v2.authz import (
     CourseAccess,
     Principal,
@@ -44,7 +44,7 @@ from v2.authz import (
 )
 from v2.blobstore import BlobStorage, get_blob_storage
 from v2.llm import LLM, Retriever, Usage, get_llm, get_retriever
-from v2.routes_blobs import blob_path, can_read, limits_for
+from v2.routes_blobs import can_read, limits_for
 from v2.schemas import ThreadOpen, TutorMessage
 from v2.store import Store, utcnow
 
@@ -214,20 +214,18 @@ def _public_error(exc: BaseException) -> str:
 
 async def _resolve_blobs(store: Store, storage: BlobStorage, course: dict, ch: str, shas: list[str],
                          email: str, staff: bool) -> list[dict]:
-    """``[{"sha256", "kind", "name", "part"}]``; images become ``file_data`` parts
-    (read by Vertex from the bucket). Other kinds await processing (step 4)."""
+    """``[{"sha256", "kind", "name", "note", "parts"}]``: what the model is
+    shown of each blob (``processor.model_parts``; Vertex reads the bucket)."""
     if not shas:
         return []
-    metas = await store.get_blobs(ch, shas)
+    metas, limits = await asyncio.gather(store.get_blobs(ch, shas), limits_for(store, course))
     out = []
     for s in shas:
         m = metas.get(s)
         if not can_read(m, email, staff):
             raise HTTPException(404, f"Attachment {s[:12]}... not found; upload it via blobs:check first.")
-        part = None
-        if m["kind"] == "image":
-            part = {"file_data": {"file_uri": storage.uri(blob_path(course, ch, s)), "mime_type": m["content_type"]}}
-        out.append({"sha256": s, "kind": m["kind"], "name": m.get("name") or "", "part": part})
+        parts, note = processor.model_parts(m, storage, course, ch, limits)
+        out.append({"sha256": s, "kind": m["kind"], "name": m.get("name") or "", "note": note, "parts": parts})
     return out
 
 
@@ -282,8 +280,8 @@ async def post_message(thread_id: str, body: TutorMessage,
         new_snapshot = True
         # Like the notebook path, the model sees the answer's most recent image.
         media = await _resolve_blobs(store, storage, course, ch, snapshot.blobs, principal.email, staff)
-        images = [m["part"] for m in media if m["part"]]
-        snapshot.media = images[-1:]
+        images = [m["parts"] for m in media if m["kind"] == "image" and m["parts"]]
+        snapshot.media = images[-1] if images else []
     elif body.notebook is not None and question is not None:
         try:
             snapshot = tutor.snapshot_from_notebook(body.notebook, assignment, question.id)
