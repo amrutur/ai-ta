@@ -364,16 +364,19 @@ In Moodle, also enable the Assignment and Grade Services, Names and Role Provisi
 
 The first time an instructor launches the tool from an LMS course, they can create an AI-TA course or link an existing one. Students who launch before that see a "not set up yet" page. After the course is set up, each launch shows a one-time connect key that the notebook client exchanges for a token.
 
-## Staging service for v2
+## Staging service
 
-v2 is tested on a separate Cloud Run service, `ai-ta-v2`, built from the `v2` branch. Production (`ai-ta`, built from `main`) is not touched. Staging has its own Firestore database and bucket, so test orgs, courses, launches and uploads never mix with production data. It uses the same runtime account, secrets, OAuth client and Vertex project as production.
+Staging is a separate Cloud Run service that runs the branch under test before it reaches `main`. Production (`ai-ta`, built from `main`) is not touched. Staging has its own Firestore database and bucket, so test orgs, courses, launches and uploads never mix with production data. It uses the same runtime account, secrets, OAuth client and Vertex project as production.
 
-Run these from a clean checkout of the `v2` branch.
+The branch under test is set once, as `BRANCH` in step 1. It was `v2` when staging was set up; for a later branch, change `BRANCH` and keep the rest. The service name `ai-ta-v2` is only a name: it stays when the branch changes, because renaming the service changes its URL, and the OAuth client and the LMS tool registrations would have to change with it. The `/v2/...` paths in the commands below are the API version, not the branch.
+
+Run these from a clean checkout of the branch under test.
 
 ### 1. Variables
 
 ```bash
 export PROJECT_ID=ai-ta-486602 REGION=asia-south1 SERVICE=ai-ta-v2
+export BRANCH=v2                    # the branch under test
 export PROJECT_NUMBER=$(gcloud projects describe $PROJECT_ID --format='value(projectNumber)')
 export RUNTIME_SA=$PROJECT_NUMBER-compute@developer.gserviceaccount.com
 export STAGING_URL=https://$SERVICE-$PROJECT_NUMBER.$REGION.run.app   # Cloud Run's fixed URL form; checked in step 6
@@ -417,7 +420,7 @@ gcloud secrets add-iam-policy-binding lti-tool-key --project=$PROJECT_ID \
 shred -u lti-tool.pem
 ```
 
-The Firestore service account (`SERVICE_ACCOUNT_EMAIL`) reaches the new database if its role is granted at project level, which is the usual case. If v2 calls fail with `PermissionDenied`, grant it `roles/datastore.user` on the project.
+The Firestore service account (`SERVICE_ACCOUNT_EMAIL`) reaches the new database if its role is granted at project level, which is the usual case. If calls to the staging service fail with `PermissionDenied`, grant it `roles/datastore.user` on the project.
 
 ### 3. OAuth redirect
 
@@ -454,7 +457,7 @@ gcloud run services describe $SERVICE --region $REGION --format=json \
   | python -c 'import json,sys; print(json.load(sys.stdin)["metadata"]["annotations"]["run.googleapis.com/urls"])'
 # must include $STAGING_URL (status.url shows only the older hashed URL; both reach the service)
 gcloud run services logs read $SERVICE --region $REGION --limit 50                      # no startup errors
-curl -s $STAGING_URL/v2/lti/config | python -m json.tool                               # v2 is mounted
+curl -s $STAGING_URL/v2/lti/config | python -m json.tool                               # the /v2 API is mounted
 curl -s $STAGING_URL/v2/lti/jwks                                                        # one key: the tool key loaded
 ```
 
@@ -513,10 +516,10 @@ For the LTI test against staging, see docs/v2/MOODLE_DEV.md, "Against the stagin
 
 ### Redeploying staging
 
-Redeploy when code on `v2` changes. A docs-only change needs no redeploy. Run these from the repo, with the variables from step 1 set:
+Redeploy when code on the branch under test changes. A docs-only change needs no redeploy. Run these from the repo, with the variables from step 1 set:
 
 ```bash
-git checkout v2 && git pull
+git checkout $BRANCH && git pull
 git status            # must be clean: the build uploads your working tree, not the commit
 TAG=$(git rev-parse --short HEAD)
 gcloud builds submit --tag $IMAGE:$TAG --project=$PROJECT_ID

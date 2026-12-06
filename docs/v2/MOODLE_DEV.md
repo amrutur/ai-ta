@@ -121,7 +121,7 @@ Steps 1 to 6 are done in Moodle and AI-TA. Step 7 is the script.
 
 ## Against the staging service
 
-Run the walk-through locally first. After that, repeat it against the staging service (docs/DEPLOYMENT.md, "Staging service for v2"). This checks the deployed configuration: `AITA_PUBLIC_URL`, the tool key from Secret Manager, TLS, and the Firestore TTLs.
+Run the walk-through locally first. After that, repeat it against the staging service (docs/DEPLOYMENT.md, "Staging service"). This checks the deployed configuration: `AITA_PUBLIC_URL`, the tool key from Secret Manager, TLS, and the Firestore TTLs.
 
 Cloud Run must reach Moodle: it fetches Moodle's keyset on every launch and requests tokens for grades and rosters. A Moodle on `localhost` is not reachable from Cloud Run, so expose it with an HTTPS tunnel. Use one with a fixed hostname, because the address becomes the LTI issuer and must not change between runs. An ngrok free static domain works:
 
