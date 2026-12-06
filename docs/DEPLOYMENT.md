@@ -333,11 +333,11 @@ AI-TA acts as an LTI 1.3 tool (ARCHITECTURE §7). The steps below are one-time s
    ```
 
    To rotate the key, add a secret version that contains the new PEM followed by the old one. The first key signs, and both are published at `/v2/lti/jwks`. Drop the old key once the LMSs have refreshed their copy of the JWKS. For local runs, `LTI_TOOL_PRIVATE_KEYS` can hold the PEM text directly.
-3. **Firestore TTL.** Login states and launch nonces are short-lived. Let Firestore delete them:
+3. **Firestore TTL.** Login states and launch nonces are short-lived. Let Firestore delete them. Pass the service's `FIRESTORE_DATABASE_ID`: the project has no `(default)` database (production uses `ai-ta`), and without `--database` the command fails with "Requested database was not found":
 
    ```bash
-   gcloud firestore fields ttls update expires_at --collection-group=lti_states --enable-ttl --project=ai-ta-486602
-   gcloud firestore fields ttls update expires_at --collection-group=lti_nonces --enable-ttl --project=ai-ta-486602
+   gcloud firestore fields ttls update expires_at --collection-group=lti_states --enable-ttl --database=ai-ta --project=ai-ta-486602
+   gcloud firestore fields ttls update expires_at --collection-group=lti_nonces --enable-ttl --database=ai-ta --project=ai-ta-486602
    ```
 
 4. **In the LMS.** In Moodle, go to Site administration → Plugins → External tool → Manage tools → configure a tool manually. Use the URLs from `GET /v2/lti/config`:
