@@ -106,8 +106,10 @@ async def set_member(course_handle: str, email: str, body: MemberSet,
         raise HTTPException(400, "You cannot change your own role in this course.")
     existing = await store.get_member(course_handle, email)
     source = (existing or {}).get("source") or "manual"
+    # A staff decision clears an LMS removal mark, so the LMS cannot undo it.
+    extra = {"removed_by": None} if (existing or {}).get("removed_by") else None
     return await store.set_member(course_handle, email, body.role, body.status, source,
-                                  name=body.name or (existing or {}).get("name", ""))
+                                  name=body.name or (existing or {}).get("name", ""), extra=extra)
 
 
 @router.delete("/members/{email}")

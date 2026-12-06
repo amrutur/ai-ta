@@ -259,6 +259,8 @@ class LtiRegistrationCreate(BaseModel):
     jwks_url: str
     deployment_ids: list[str] = Field(default_factory=list, max_length=100)
     org_id: str | None = Field(default=None, description="Courses created from launches go to this org")
+    auth_audience: str | None = Field(default=None, max_length=500,
+                                      description="aud for client assertions (default: auth_token_url)")
     email_domains: list[str] = Field(
         default_factory=list, max_length=50,
         description="LMS emails in these domains become AI-TA identities ('*' = any); others get synthetic ids")
@@ -281,6 +283,7 @@ class LtiRegistrationUpdate(BaseModel):
     deployment_ids: list[str] | None = Field(default=None, max_length=100)
     org_id: str | None = None
     email_domains: list[str] | None = Field(default=None, max_length=50)
+    auth_audience: str | None = Field(default=None, max_length=500)
     status: Literal["active", "disabled"] | None = None
 
     _urls = field_validator("auth_login_url", "auth_token_url", "jwks_url")(

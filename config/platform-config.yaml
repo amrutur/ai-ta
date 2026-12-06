@@ -106,6 +106,9 @@ lti:
   setup_ticket_ttl_s: 1800     # an instructor has this long to create or link a course after launch
   require_state_cookie: false  # true: the launch must come from the browser that started login
                                # (breaks launches in iframes where third-party cookies are blocked)
+  http_timeout_s: 20           # per call to the LMS (token, AGS, NRPS)
+  score_concurrency: 8         # AGS score posts in flight per grade release
+  nrps_max_pages: 100          # roster pages followed per context (guards against link loops)
 
 blobs:
   # Content-addressed media store (phase 4b step 3, ARCHITECTURE §15.3).

@@ -207,6 +207,9 @@ class Store:
             {"course_handle": ch, "role": role, "status": status, "updated_at": data["updated_at"]}, merge=True)
         return data
 
+    async def update_member(self, ch: str, email: str, fields: dict) -> None:
+        await self._course(ch).collection("members").document(norm_email(email)).set(fields, merge=list(fields))
+
     async def list_members(self, ch: str, status: str | None = None) -> list[dict]:
         coll = self._course(ch).collection("members")
         q = self._where(coll, "status", "==", status) if status else coll
@@ -262,6 +265,10 @@ class Store:
 
     async def put_lti_context(self, key: str, data: dict) -> None:
         await self._lti("contexts", key).set(data, merge=True)
+
+    async def list_lti_contexts(self, ch: str) -> list[dict]:
+        q = self._where(self.db.collection("lti_contexts"), "course_handle", "==", ch)
+        return [{**s.to_dict(), "key": s.id} async for s in q.stream()]
 
     async def get_lti_user(self, key: str) -> dict | None:
         return await self._get(self._lti("users", key))

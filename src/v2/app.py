@@ -19,6 +19,7 @@ from v2 import (
     routes_workspace,
 )
 from v2.lti import routes as lti_routes
+from v2.lti import routes_course as lti_course_routes
 
 
 def build_router() -> APIRouter:
@@ -34,4 +35,5 @@ def build_router() -> APIRouter:
     router.include_router(routes_workspace.router)
     router.include_router(routes_blobs.router)
     router.include_router(lti_routes.router)
+    router.include_router(lti_course_routes.router)
     return router

@@ -321,7 +321,7 @@ Check the setup with `python scripts/v2_blob_smoke.py` (see its header). It repo
 AI-TA acts as an LTI 1.3 tool (ARCHITECTURE §7). The steps below are one-time setup for each deployment, then one registration for each LMS.
 
 1. **Public URL.** Cloud Run terminates TLS, so the app cannot tell its own public origin. Set `AITA_PUBLIC_URL` with `--update-env-vars` (for example `AITA_PUBLIC_URL=https://ai-ta-xxxx.a.run.app`). The LTI `redirect_uri` must match the URL registered in the LMS character for character.
-2. **Tool key.** Phase 5 only publishes this key; phase 6 signs grade and roster requests with it. Generate the key, store it in Secret Manager, and let the runtime account read it:
+2. **Tool key.** AI-TA signs its grade, roster and Deep Linking messages to the LMS with this key, so those features need it. Generate the key, store it in Secret Manager, and let the runtime account read it:
 
    ```bash
    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out lti-tool.pem
@@ -359,5 +359,7 @@ AI-TA acts as an LTI 1.3 tool (ARCHITECTURE §7). The steps below are one-time s
        "jwks_url": "https://moodle.iisc.ac.in/mod/lti/certs.php",
        "deployment_ids": ["1"], "org_id": "iisc", "email_domains": ["iisc.ac.in"]}'
    ```
+
+In Moodle, also enable the Assignment and Grade Services, Names and Role Provisioning, and Deep Linking options for the tool. See docs/v2/MOODLE_DEV.md for the complete tool form.
 
 The first time an instructor launches the tool from an LMS course, they can create an AI-TA course or link an existing one. Students who launch before that see a "not set up yet" page. After the course is set up, each launch shows a one-time connect key that the notebook client exchanges for a token.

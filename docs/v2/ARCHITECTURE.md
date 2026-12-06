@@ -171,16 +171,16 @@ Registrations live in `lti_registrations/{id}` (issuer, client_id, auth/token/JW
 
 From a launch, the student lands on a page with a one-time **connect key** and no second sign-in is needed. The key is a device code that is already approved, so a notebook client redeems it at `POST /v2/auth/token` like any other device code (§5.3).
 
-### 7.1 As built (phase 5)
+### 7.1 As built (phases 5 and 6)
 
-Code lives in `src/v2/lti/`: `keys.py`, `jwks.py`, `launch.py` and `routes.py`.
+Code lives in `src/v2/lti/`: `keys.py`, `jwks.py`, `launch.py` and `routes.py` (phase 5), plus `services.py`, `ags.py`, `nrps.py` and `routes_course.py` (phase 6).
 
 | Endpoint | Notes |
 |---|---|
 | `POST/GET/PATCH /v2/platform/lti/registrations[/{reg_id}]` | Platform admin only. `reg_id` is a hash of (issuer, client_id), so a duplicate returns 409. URLs must be https; http is allowed only for localhost. `status: disabled` stops both login and launch. |
 | `GET /v2/lti/config` | Lists the URLs to enter in the LMS: login, launch/redirect and JWKS. |
 | `GET\|POST /v2/lti/login` | Finds the active registration by `iss` (and `client_id`). Checks any `lti_deployment_id` hint, and requires `target_link_uri` to be on this tool's host. Stores `lti_states/{state}` and redirects with `response_mode=form_post` and `prompt=none`. |
-| `POST /v2/lti/launch` | Runs the checks below. Handles `LtiResourceLinkRequest`; Deep Linking returns a "not yet" page until phase 6. |
+| `POST /v2/lti/launch` | Runs the checks below. Handles `LtiResourceLinkRequest` and `LtiDeepLinkingRequest` (instructors only). |
 | `POST /v2/lti/setup` | The page shown on an instructor's first launch from an unmapped context posts here, either to create a course or to link one. It carries a signed setup ticket (HS256, `lti.setup_ticket_ttl_s`), so it works without cookies inside an LMS iframe. |
 | `GET /v2/lti/jwks` | Publishes the tool keys. The first key in `LTI_TOOL_PRIVATE_KEYS` (or in the Secret Manager version `LTI_TOOL_KEY_SECRET`) signs; every key is published. Each `kid` is the key's RFC 7638 thumbprint. Keys must be RSA of at least 2048 bits. |
 
@@ -208,14 +208,49 @@ Membership rules:
 
 - A launch upserts `courses/{ch}/members/{email}` with `source: lti`, `lti_sub` and `lti_issuer`.
 - It never lowers an active role granted in AI-TA: manual, roster or legacy.
-- It never re-activates a `removed` member.
+- It never re-activates a member that staff removed. A member that roster sync removed (`removed_by: lms`) comes back when the LMS lists them again. A staff edit clears that mark.
 - Institution roles grant nothing.
 
 Contexts and courses:
 
 - A course created from a launch goes in the registration's `org_id`, with `enrollment_mode: lti`.
 - Linking an existing course is limited to courses the instructor teaches in that org, and sets `lti_managed`.
-- `lti_contexts` records the NRPS and AGS URLs from each launch, for phase 6.
+- `lti_contexts` records the NRPS and AGS URLs and the granted AGS scopes from each launch.
+
+### 7.2 LTI Advantage (phase 6)
+
+**Service tokens.** AI-TA gets a token from the registration's `auth_token_url` with the `client_credentials` grant. The client assertion is an RS256 JWT signed with the first tool key: `iss` and `sub` are the client id, `aud` is the token URL (or the registration's `auth_audience`), it lives 5 minutes, and it carries a `jti`. Tokens are cached per (registration, scopes) until 60 s before they expire. A 401 from a service drops the token and retries once. Without a tool key, every service call and Deep Linking refuse with a clear message.
+
+**Deep Linking.**
+
+1. The instructor presses "Select content" in the LMS.
+2. AI-TA shows the course's published assignments. An unmapped context runs the create-or-link step first.
+3. `POST /v2/lti/deep-link`, carrying a signed ticket, returns an auto-posting form to `deep_link_return_url`. The form holds an `LtiDeepLinkingResponse` JWT: `iss` is the client id, `aud` is the platform issuer, plus a nonce, the deployment id and the echoed `data`.
+4. Each content item is an `ltiResourceLink` to `/v2/lti/launch` with `custom.assignment_id`. When the assignment has points, the item also carries a `lineItem` `{scoreMaximum, label, resourceId: aid, tag: "aita"}`, so the LMS creates the grade column.
+
+**AGS.**
+
+- Line items are stored per LMS context in `assignments/{aid}.lti_lineitems[context_key]` and survive re-uploads.
+- The URL is learnt from a deep-linked activity's launch, whose AGS claim names its `lineitem`.
+- Failing that, release looks up `resourceId = aid` in the context's container and creates a line item if none exists. Creating one needs the `lineitem` scope.
+- `POST …/grades/release` posts a score for each changed submission to `{lineitem}/scores`:
+  - a released grade becomes `scoreGiven`/`scoreMaximum` with `FullyGraded`;
+  - a withdrawn release sends no `scoreGiven` with `PendingManual`, which clears the LMS grade.
+- The LMS user is the member's `lti_sub`. Members the LMS has never seen are reported as `skipped`.
+- Each submission records `lms_sync {status, at, error, score}`.
+- An LMS failure never undoes the release. `POST …/grades/lms-sync` (instructor) resends released grades that were not acknowledged, or every graded submission with `all=true`.
+
+**NRPS.**
+
+- `POST /v2/courses/{ch}/lti/roster-sync` (instructor) reads every linked context's membership container and follows `Link: rel="next"` (at most `lti.nrps_max_pages` pages).
+- Each member goes through the same identity and role rules as a launch.
+- Members that are not Active, or have no course role, are ignored.
+- Removals happen only when the course is `lti_managed` and every context was read without error. Then LMS-sourced members that are no longer listed are marked `removed` (`removed_by: lms`). Members added in AI-TA are never touched.
+- There is no schedule yet: instructors trigger the sync (a Cloud Scheduler job can call it later).
+
+**Status.** `GET /v2/courses/{ch}/lti?check=true` (instructor) lists linked LMS courses. With `check=true` it also gets a token, reads the first roster page and lists the grade columns for each one. `scripts/v2_lti_check.py` wraps it.
+
+Manual end-to-end test against Moodle in Docker: [MOODLE_DEV.md](MOODLE_DEV.md).
 
 ## 8. Notebook clients
 
@@ -359,8 +394,8 @@ courses/{ch}                            (+ org_id, open_enrollment, lti_managed,
 courses/{ch}/workspaces/{aid}_{email}   cell manifest {cell_id: sha256}, rev, updated_at (§15.2)
 courses/{ch}/workspaces/{..}/cells/{sha256}   small cell text (larger content goes to blobs)
 blobs/{sha256}                          course, kind, mime, size, status (pending|ready|rejected), derivatives, created_by (§15.3)
-courses/{ch}/members/{email}            role, status, source, lti_sub
-courses/{ch}/assignments/{aid}          format, assignment (normalized JSON), source_notebook (gs://), lti_lineitem
+courses/{ch}/members/{email}            role, status, source, lti_sub, lti_issuer, removed_by
+courses/{ch}/assignments/{aid}          format, assignment (normalized JSON), source_notebook (gs://), lti_lineitems {context_key: url}
 lti_registrations/{reg_id}              issuer, client_id, auth_login_url, auth_token_url, jwks_url, deployment_ids[], org_id, email_domains[], status
 lti_contexts/{hash}                     issuer, deployment_id, context_id, course_handle, reg_id, nrps_url, ags_lineitems_url, ags_scopes
 lti_users/{hash}                        issuer, sub, email, lms_email, synthetic, name
@@ -368,7 +403,7 @@ lti_states/{state}                      nonce, issuer, reg_id, target_link_uri, 
 lti_nonces/{hash}                       expires_at   (single-use launch nonces; Firestore TTL)
 device_codes/{device_code}              user_code, status, email, expires_at (TTL)
 threads/{tid}, threads/{tid}/turns/{n} see §9.1
-courses/{ch}/assignments/{aid}/submissions/{email}   responses, attempt, status, grade {total, max, questions, released}
+courses/{ch}/assignments/{aid}/submissions/{email}   responses, attempt, status, grade {total, max, questions, released}, lms_sync
 interaction_events/{auto}               append-only log: tutor_turn, tutor_error, submission, grade, grade_release (§14; exported to BigQuery later)
 usage_events/{auto}                     see §10 (TTL 400 days via expire_at)
 usage_daily/{org}_{yyyymmdd}            rolled-up counters (by_course, by_purpose)

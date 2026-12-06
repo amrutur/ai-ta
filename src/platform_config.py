@@ -110,6 +110,9 @@ class Lti(_Section):
     jwks_refresh_min_s: int = Field(ge=0)
     setup_ticket_ttl_s: int = Field(ge=60, le=24 * 3600)
     require_state_cookie: bool
+    http_timeout_s: float = Field(gt=0, le=120)
+    score_concurrency: int = Field(ge=1, le=64)
+    nrps_max_pages: int = Field(ge=1)
 
 
 class Blobs(_Section):

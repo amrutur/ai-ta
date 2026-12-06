@@ -139,6 +139,8 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
         "created_by": (existing or {}).get("created_by", principal.email),
         "updated_at": now, "updated_by": principal.email,
     }
+    if (existing or {}).get("lti_lineitems"):
+        doc["lti_lineitems"] = existing["lti_lineitems"]   # LMS grade columns survive a re-upload
     await store.put_assignment(course_handle, body.assignment_id, doc)
     blanks = {c["metadata"]["aita"]["cell_id"]: c["metadata"]["aita"].get("blank_sha256")
               for c in student_nb["cells"]}

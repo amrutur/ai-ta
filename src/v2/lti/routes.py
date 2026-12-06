@@ -34,7 +34,6 @@ import config
 from platform_config import get as cfg
 from v2 import device_auth
 from v2.authz import (
-    ROLE_RANK,
     TOKEN_ISSUER,
     Principal,
     get_store,
@@ -42,9 +41,21 @@ from v2.authz import (
     require_platform_admin,
     resolve_course_access,
 )
+from v2.lti import ags, services
 from v2.lti import keys as tool_keys
 from v2.lti.jwks import PlatformJwks, get_platform_jwks
-from v2.lti.launch import DEEP_LINKING, RESOURCE_LINK, Launch, LaunchError, registration_id, resolve_user, verify_launch
+from v2.lti.launch import (
+    CLAIM,
+    DEEP_LINKING,
+    DL_CLAIM,
+    RESOURCE_LINK,
+    Launch,
+    LaunchError,
+    apply_role,
+    registration_id,
+    resolve_user,
+    verify_launch,
+)
 from v2.routes_orgs import new_course
 from v2.schemas import CourseCreate, LtiRegistrationCreate, LtiRegistrationUpdate
 from v2.store import Store, utcnow
@@ -141,7 +152,9 @@ async def tool_config(request: Request):
     return {"title": "AI-TA", "domain": urlsplit(base).hostname,
             "initiate_login_uri": f"{base}/v2/lti/login", "target_link_uri": f"{base}/v2/lti/launch",
             "redirect_uris": [f"{base}/v2/lti/launch"], "jwks_uri": f"{base}/v2/lti/jwks",
-            "messages": [RESOURCE_LINK]}
+            "messages": [RESOURCE_LINK, DEEP_LINKING],
+            "scopes": [services.SCOPE_LINEITEM, services.SCOPE_LINEITEM_RO, services.SCOPE_SCORE,
+                       services.SCOPE_NRPS]}
 
 
 # ---------------------------------------------------------------------------
@@ -212,10 +225,7 @@ async def launch(request: Request, store: Store = Depends(get_store),
     except LaunchError as e:
         logging.warning("LTI launch refused: %s", e.message)
         return _error_page(e.status, e.message)
-    if ln.message_type == DEEP_LINKING:
-        return _error_page(400, "Adding AI-TA activities from the LMS (deep linking) is not available yet. "
-                                "Add the activity with the AI-TA tool URL for now.")
-    if ln.message_type != RESOURCE_LINK:
+    if ln.message_type not in (RESOURCE_LINK, DEEP_LINKING):
         return _error_page(400, f"Unsupported LTI message type {ln.message_type!r}.")
     if not ln.context_id:
         return _error_page(400, "The launch has no course context; open AI-TA from inside a course.")
@@ -223,10 +233,21 @@ async def launch(request: Request, store: Store = Depends(get_store),
     email, name = await resolve_user(store, ln, lambda e: is_platform_admin(store, e))
     request.session["user"] = {"email": email, "name": name, "via": "lti"}
     ctx = await store.get_lti_context(ln.context_key)
+    if ln.message_type == DEEP_LINKING and ln.role != "instructor":
+        return _error_page(403, "Only instructors can add AI-TA activities.")
     if ctx and ctx.get("course_handle"):
-        await store.put_lti_context(ln.context_key, {**ln.services(), "context_title": ln.context.get("title", ""),
-                                                     "last_launch_at": utcnow()})
-        resp = await _enter_course(store, ctx["course_handle"], email, name, ln.role, ln.issuer, ln.sub, ln.custom)
+        ch = ctx["course_handle"]
+        fresh = {**ln.services(), "context_title": ln.context.get("title", "")}
+        if any(ctx.get(k) != v for k, v in fresh.items()):
+            await store.put_lti_context(ln.context_key, fresh)
+        aid = _assignment_id(ln.custom)
+        if aid and ln.lineitem:
+            await ags.record_lineitem(store, ch, aid, ln.context_key, ln.lineitem)
+        if ln.message_type == DEEP_LINKING:
+            await apply_role(store, ch, await store.get_course(ch) or {}, email, name, ln.role, ln.issuer, ln.sub)
+            resp = await _picker(request, store, ch, ln.registration, ln.deployment_id, ln.deep_linking, email)
+        else:
+            resp = await _enter_course(store, ch, email, name, ln.role, ln.issuer, ln.sub, ln.custom)
     else:
         resp = await _unmapped(request, store, ln, email, name)
     resp.delete_cookie(_state_cookie(state), path="/v2/lti/")
@@ -238,14 +259,7 @@ async def _enter_course(store: Store, ch: str, email: str, name: str, role: str 
     course = await store.get_course(ch)
     if course is None:
         return _error_page(404, "The AI-TA course for this LMS course no longer exists. Ask your instructor.")
-    access = await resolve_course_access(store, email, ch, course)
-    if role is not None and access.status != "removed":
-        keep = (access.active and access.source not in ("lti", None)
-                and ROLE_RANK[access.role] >= ROLE_RANK[role])   # never lower a role granted in AI-TA
-        if not keep:
-            await store.set_member(ch, email, role, "active", "lti", name=name,
-                                   extra={"lti_sub": sub, "lti_issuer": iss})
-        access = await resolve_course_access(store, email, ch, course)
+    access = await apply_role(store, ch, course, email, name, role, iss, sub)
     title = html.escape(course.get("course_name") or ch)
     if access.status == "removed":
         return _page(f"<h2>{title}</h2><p>You were removed from this course in AI-TA. "
@@ -256,7 +270,7 @@ async def _enter_course(store: Store, ch: str, email: str, name: str, role: str 
     key = await _connect_key(store, email, name)
     who = "your LMS account" if email.endswith("@lti.local") else html.escape(email)
     assignment = ""
-    aid = str(custom.get("assignment_id") or custom.get("aita_assignment") or "")
+    aid = _assignment_id(custom)
     if aid:
         a = await store.get_assignment(ch, aid)
         if a is not None:
@@ -273,6 +287,10 @@ async def _enter_course(store: Store, ch: str, email: str, name: str, role: str 
 <p class="muted">The key works once, within {mins} minutes. Open the activity from your LMS again for a new one.
 If your notebook shows a sign-in code instead, enter it at <a href="/v2/auth/activate">/v2/auth/activate</a> in this browser.</p>
 {staff}""")
+
+
+def _assignment_id(custom: dict) -> str:
+    return str(custom.get("assignment_id") or custom.get("aita_assignment") or "")
 
 
 async def _connect_key(store: Store, email: str, name: str) -> str:
@@ -302,6 +320,7 @@ def _ticket(ln: Launch, email: str, name: str) -> str:
         "email": email, "name": name, "reg_id": ln.registration["reg_id"], "lti_iss": ln.issuer, "sub": ln.sub,
         "deployment_id": ln.deployment_id, "context": {k: ln.context.get(k, "") for k in ("id", "label", "title")},
         "context_key": ln.context_key, "services": ln.services(), "custom": ln.custom,
+        "deep_linking": ln.deep_linking if ln.message_type == DEEP_LINKING else None,
     }, config.signing_secret_key, algorithm="HS256")
 
 
@@ -367,8 +386,7 @@ async def setup(request: Request, store: Store = Depends(get_store)):
     request.session["user"] = {"email": email, "name": name, "via": "lti"}
     existing = await store.get_lti_context(t["context_key"])
     if existing and existing.get("course_handle"):      # set up meanwhile (another tab, a colleague)
-        return await _enter_course(store, existing["course_handle"], email, name, "instructor",
-                                   t["lti_iss"], t["sub"], t.get("custom") or {})
+        return await _after_setup(request, store, existing["course_handle"], reg, t)
     action = form.get("action")
     if action == "create":
         org_id = reg.get("org_id")
@@ -396,4 +414,112 @@ async def setup(request: Request, store: Store = Depends(get_store)):
         "issuer": t["lti_iss"], "deployment_id": t["deployment_id"], "context_id": ctx.get("id", ""),
         "context_label": ctx.get("label", ""), "context_title": ctx.get("title", ""), "course_handle": ch,
         "reg_id": reg["reg_id"], **(t.get("services") or {}), "created_by": email, "created_at": utcnow()})
+    return await _after_setup(request, store, ch, reg, t)
+
+
+async def _after_setup(request: Request, store: Store, ch: str, reg: dict, t: dict) -> HTMLResponse:
+    email, name = t["email"], t.get("name", "")
+    if t.get("deep_linking"):
+        await apply_role(store, ch, await store.get_course(ch) or {}, email, name, "instructor", t["lti_iss"], t["sub"])
+        return await _picker(request, store, ch, reg, t["deployment_id"], t["deep_linking"], email)
     return await _enter_course(store, ch, email, name, "instructor", t["lti_iss"], t["sub"], t.get("custom") or {})
+
+
+# ---------------------------------------------------------------------------
+# Deep Linking: the instructor picks assignments; we return signed content items
+# ---------------------------------------------------------------------------
+
+DL_AUDIENCE = "aita-lti-deeplink"
+
+
+async def _picker(request: Request, store: Store, ch: str, reg: dict, deployment_id: str, dl: dict,
+                  email: str) -> HTMLResponse:
+    if not dl.get("deep_link_return_url"):
+        return _error_page(400, "The LMS did not say where to return the selection (deep_link_return_url).")
+    accept = dl.get("accept_types") or ["ltiResourceLink"]
+    if "ltiResourceLink" not in accept:
+        return _error_page(400, "The LMS asked for content AI-TA does not provide (it offers LTI resource links).")
+    if tool_keys.signing_key() is None:
+        return _error_page(503, "AI-TA has no LTI tool key configured, so it cannot answer the LMS. "
+                                "Ask the AI-TA platform operator.")
+    assignments = sorted((a for a in await store.list_assignments(ch) if a.get("status") == "published"),
+                         key=lambda a: a.get("assignment_id", ""))
+    now = utcnow()
+    ticket = html.escape(jwt.encode({
+        "aud": DL_AUDIENCE, "iss": TOKEN_ISSUER, "iat": int(now.timestamp()),
+        "exp": int((now + dt.timedelta(seconds=cfg().lti.setup_ticket_ttl_s)).timestamp()),
+        "email": email, "ch": ch, "reg_id": reg["reg_id"], "deployment_id": deployment_id,
+        "return_url": dl["deep_link_return_url"], "data": dl.get("data"),
+        "multiple": bool(dl.get("accept_multiple", True)),
+    }, config.signing_secret_key, algorithm="HS256"))
+    if not assignments:
+        rows = "<p>This course has no published assignments yet. Publish one in AI-TA, then add it here.</p>"
+    else:
+        kind = "checkbox" if dl.get("accept_multiple", True) else "radio"
+        rows = "".join(
+            f'<p><label><input type="{kind}" name="assignment_id" value="{html.escape(a["assignment_id"])}"> '
+            f'{html.escape(a.get("title") or a["assignment_id"])} '
+            f'<span class="muted">({ags.max_points(a):g} points)</span></label></p>' for a in assignments)
+        rows += '<button class="primary">Add to the LMS course</button>'
+    return _page(f"""<h2>Add AI-TA assignments</h2>
+<form method="post" action="/v2/lti/deep-link">
+ <input type="hidden" name="ticket" value="{ticket}">
+ {rows}
+ <p><button name="cancel" value="1">Cancel</button></p>
+</form>""")
+
+
+def _autopost(url: str, token: str) -> HTMLResponse:
+    return HTMLResponse(f"""<!doctype html><html><body onload="document.forms[0].submit()">
+<form method="post" action="{html.escape(url)}"><input type="hidden" name="JWT" value="{html.escape(token)}">
+<noscript><button>Continue</button></noscript></form></body></html>""")
+
+
+@router.post("/lti/deep-link", response_class=HTMLResponse)
+async def deep_link(request: Request, store: Store = Depends(get_store)):
+    form = await request.form()
+    try:
+        t = jwt.decode(str(form.get("ticket") or ""), config.signing_secret_key, algorithms=["HS256"],
+                       audience=DL_AUDIENCE, issuer=TOKEN_ISSUER, options={"require": ["exp"]})
+    except jwt.InvalidTokenError:
+        return _error_page(400, "The selection page expired. Choose 'Select content' in the LMS again.")
+    reg = await store.get_lti_registration(t["reg_id"])
+    if reg is None or reg.get("status", "active") != "active":
+        return _error_page(403, "This LMS registration is not active.")
+    ch = t["ch"]
+    course = await store.get_course(ch)
+    if course is None or not (await resolve_course_access(store, t["email"], ch, course)).at_least("instructor"):
+        return _error_page(403, "Only the course's instructors can add AI-TA activities.")
+    chosen = [str(v) for v in form.getlist("assignment_id")] if not form.get("cancel") else []
+    if not t.get("multiple") and len(chosen) > 1:
+        return _error_page(400, "The LMS accepts one activity at a time; choose one.")
+    base = public_base(request)
+    items = []
+    for aid in dict.fromkeys(chosen):
+        a = await store.get_assignment(ch, aid)
+        if a is None or a.get("status") != "published":
+            return _error_page(404, f"Assignment {aid!r} is not published in this course.")
+        title = a.get("title") or aid
+        item = {"type": "ltiResourceLink", "title": title, "url": f"{base}/v2/lti/launch",
+                "custom": {"assignment_id": aid}}
+        pts = ags.max_points(a)
+        if pts > 0:
+            item["lineItem"] = {"scoreMaximum": pts, "label": title, "resourceId": aid, "tag": ags.TAG}
+        items.append(item)
+    key = tool_keys.signing_key()
+    if key is None:
+        return _error_page(503, "AI-TA has no LTI tool key configured.")
+    now = int(utcnow().timestamp())
+    claims = {
+        "iss": reg["client_id"], "aud": reg["issuer"], "iat": now, "exp": now + 600,
+        "nonce": secrets.token_urlsafe(16),
+        CLAIM + "message_type": "LtiDeepLinkingResponse", CLAIM + "version": "1.3.0",
+        CLAIM + "deployment_id": t["deployment_id"],
+        DL_CLAIM + "content_items": items,
+    }
+    if t.get("data") is not None:
+        claims[DL_CLAIM + "data"] = t["data"]
+    if not items:
+        claims[DL_CLAIM + "msg"] = "No AI-TA assignment was selected."
+    token = jwt.encode(claims, key.private_key, algorithm="RS256", headers={"kid": key.kid})
+    return _autopost(t["return_url"], token)

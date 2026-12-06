@@ -7,9 +7,11 @@ from fastapi.testclient import TestClient
 from starlette.middleware.sessions import SessionMiddleware
 
 import config
+from tests.v2 import lti_mock
 from tests.v2.fake_firestore import FakeFirestore, FieldFilter, Increment
 from v2 import authz, blobstore
 from v2.app import build_router
+from v2.lti import jwks
 from v2.store import Store
 
 ADMIN = "admin@test.com"  # matches the mocked config.admin_email in tests/conftest.py
@@ -141,3 +143,28 @@ def _fresh_cache():
     cache.clear()
     yield
     cache.clear()
+
+
+# ---------------------------------------------------------------------------
+# LTI: a mock platform and its registration (tests/v2/lti_mock.py)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def platform(app, fdb):
+    p = lti_mock.MockPlatform()
+    jw = jwks.PlatformJwks(fetch=p.fetch)
+    app.dependency_overrides[jwks.get_platform_jwks] = lambda: jw
+    fdb.seed("orgs/iisc", {"org_id": "iisc", "name": "IISc", "status": "active"})
+    return p
+
+
+@pytest.fixture
+def reg(client, platform):
+    r = client.post("/v2/platform/lti/registrations", headers=bearer(ADMIN), json={
+        "name": "IISc Moodle", "issuer": lti_mock.ISS, "client_id": lti_mock.CLIENT, "auth_login_url": f"{lti_mock.ISS}/auth",
+        "auth_token_url": f"{lti_mock.ISS}/token", "jwks_url": f"{lti_mock.ISS}/jwks", "deployment_ids": [lti_mock.DEPLOY],
+        "org_id": "iisc", "email_domains": ["iisc.ac.in"]})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+

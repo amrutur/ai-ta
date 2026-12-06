@@ -32,6 +32,8 @@ from v2.store import Store, norm_email, utcnow
 CLAIM = "https://purl.imsglobal.org/spec/lti/claim/"
 AGS_CLAIM = "https://purl.imsglobal.org/spec/lti-ags/claim/endpoint"
 NRPS_CLAIM = "https://purl.imsglobal.org/spec/lti-nrps/claim/namesroleservice"
+DL_CLAIM = "https://purl.imsglobal.org/spec/lti-dl/claim/"
+DL_SETTINGS = DL_CLAIM + "deep_linking_settings"
 MEMBERSHIP = "http://purl.imsglobal.org/vocab/lis/v2/membership"
 RESOURCE_LINK = "LtiResourceLinkRequest"
 DEEP_LINKING = "LtiDeepLinkingRequest"
@@ -125,6 +127,16 @@ class Launch:
     def custom(self) -> dict:
         v = self.claims.get(CLAIM + "custom")
         return v if isinstance(v, dict) else {}
+
+    @property
+    def deep_linking(self) -> dict:
+        v = self.claims.get(DL_SETTINGS)
+        return v if isinstance(v, dict) else {}
+
+    @property
+    def lineitem(self) -> str:
+        ags = self.claims.get(AGS_CLAIM) or {}
+        return str(ags.get("lineitem") or "") if isinstance(ags, dict) else ""
 
     def services(self) -> dict:
         """AGS and NRPS endpoints, recorded on the context for phase 6."""
@@ -227,23 +239,58 @@ def email_trusted(email: str, domains: list[str]) -> bool:
     return any(d == "*" or dom == d.lower().lstrip("@") for d in domains or [])
 
 
-async def resolve_user(store: Store, launch: Launch, is_admin) -> tuple[str, str]:
-    """(email, name) for the launching user, creating the mapping on first launch.
-    *is_admin* is ``async (email) -> bool``; LMS-asserted admin emails are not
-    taken (platform admins sign in with Google)."""
-    key = user_key(launch.issuer, launch.sub)
+async def map_identity(store: Store, reg: dict, iss: str, sub: str, lms_email: str, name: str,
+                       is_admin) -> str:
+    """The AI-TA email for LMS user (iss, sub), creating the mapping on first
+    sight. *is_admin* is ``async (email) -> bool``; LMS-asserted admin emails
+    are not taken (platform admins sign in with Google)."""
+    key = user_key(iss, sub)
     doc = await store.get_lti_user(key)
-    lms_email = norm_email(launch.claims.get("email"))
-    name = launch.name
+    lms_email = norm_email(lms_email)
     now = utcnow()
     if doc and doc.get("email"):
         email = doc["email"]
     else:
-        trusted = email_trusted(lms_email, launch.registration.get("email_domains") or [])
+        trusted = email_trusted(lms_email, reg.get("email_domains") or [])
         email = lms_email if trusted and not await is_admin(lms_email) else f"lti-{key[:20]}@{SYNTHETIC_DOMAIN}"
-    await store.put_lti_user(key, {
-        "issuer": launch.issuer, "sub": launch.sub, "email": email, "lms_email": lms_email, "name": name,
-        "reg_id": launch.registration.get("reg_id"), "synthetic": email.endswith("@" + SYNTHETIC_DOMAIN),
-        "last_launch_at": now, **({} if doc else {"created_at": now})})
-    await store.touch_user(email, name)
-    return email, name
+    fields = {"issuer": iss, "sub": sub, "email": email, "lms_email": lms_email, "reg_id": reg.get("reg_id"),
+              "synthetic": email.endswith("@" + SYNTHETIC_DOMAIN), "seen_at": now,
+              **({"name": name} if name else {}), **({} if doc else {"created_at": now})}
+    if not doc or any(doc.get(k) != v for k, v in fields.items() if k != "seen_at"):
+        await store.put_lti_user(key, fields)
+    return email
+
+
+async def resolve_user(store: Store, launch: Launch, is_admin) -> tuple[str, str]:
+    email = await map_identity(store, launch.registration, launch.issuer, launch.sub,
+                               launch.claims.get("email") or "", launch.name, is_admin)
+    await store.touch_user(email, launch.name)
+    return email, launch.name
+
+
+async def apply_role(store: Store, ch: str, course: dict, email: str, name: str, role: str | None,
+                     iss: str, sub: str):
+    """Make the course membership reflect an LMS role. Never lowers an active
+    role granted in AI-TA (manual, roster, legacy) and never re-activates a
+    member staff removed (one the roster sync removed comes back); records the
+    LMS id either way (AGS needs it)."""
+    from v2.authz import ROLE_RANK, resolve_course_access
+    access = await resolve_course_access(store, email, ch, course)
+    if role is None:
+        return access
+    member = await store.get_member(ch, email) or {}
+    if access.status == "removed" and member.get("removed_by") != "lms":
+        return access                     # removed by staff in AI-TA: the LMS cannot undo that
+    ids = {"lti_sub": sub, "lti_issuer": iss}
+    if (access.active and access.source == "lti" and access.role == role
+            and all(member.get(k) == v for k, v in ids.items())):
+        return access                     # nothing changed: no write
+    keep = access.active and access.source not in ("lti", None) and ROLE_RANK[access.role] >= ROLE_RANK[role]
+    if keep:
+        if access.source != "legacy":
+            await store.update_member(ch, email, ids)
+        else:
+            await store.set_member(ch, email, access.role, "active", "legacy", name=name, extra=ids)
+        return access
+    await store.set_member(ch, email, role, "active", "lti", name=name, extra={**ids, "removed_by": None})
+    return await resolve_course_access(store, email, ch, course)

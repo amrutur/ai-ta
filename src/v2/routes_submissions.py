@@ -3,8 +3,9 @@
 A student submits their notebook; the server extracts their answer to every
 question with ``aita_format`` and stores them. Course staff grade
 submissions (streamed progress, like v1 ``/grade_notebook``); students see a
-grade only once the instructor releases it. Phase 6 pushes released grades
-to the LMS via AGS.
+grade only once the instructor releases it. When the course is linked to an
+LMS course, release (and withdrawal) is posted to the LMS gradebook via AGS
+(``v2.lti.ags``).
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from platform_config import get as cfg
 from v2 import grading, usage, workspace
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.llm import LLM, Retriever, get_llm, get_retriever
+from v2.lti import ags
+from v2.lti.services import PlatformServices, get_platform_services
 from v2.schemas import GradeRelease, GradeRun, SubmissionCreate
 from v2.store import Store, norm_email, utcnow
 
@@ -209,7 +212,8 @@ async def grade(course_handle: str, assignment_id: str, body: GradeRun,
 async def release_grades(course_handle: str, assignment_id: str, body: GradeRelease,
                          _: CourseAccess = Depends(require_course_role("instructor")),
                          principal: Principal = Depends(current_principal),
-                         store: Store = Depends(get_store)):
+                         store: Store = Depends(get_store),
+                         services: PlatformServices = Depends(get_platform_services)):
     await _assignment(store, course_handle, assignment_id, staff=True)
     changed = []
     for s in await store.list_submissions(course_handle, assignment_id):
@@ -222,4 +226,13 @@ async def release_grades(course_handle: str, assignment_id: str, body: GradeRele
     await store.log_event({"type": "grade_release", "org_id": usage.org_key(course),
                            "course_handle": course_handle, "assignment_id": assignment_id,
                            "release": body.release, "students": changed, "by": principal.email})
-    return {"released" if body.release else "withdrawn": changed}
+    out: dict = {"released" if body.release else "withdrawn": changed}
+    if changed:
+        try:   # the LMS gradebook follows; a failure there never undoes the release
+            lms = await ags.publish_grades(store, services, course_handle, assignment_id, changed)
+        except Exception as e:  # noqa: BLE001
+            logging.error("AGS publish failed for %s/%s: %s", course_handle, assignment_id, e)
+            lms = {"error": f"{type(e).__name__}: {e}"[:300]}
+        if lms is not None:
+            out["lms"] = lms
+    return out
