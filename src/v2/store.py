@@ -238,6 +238,57 @@ class Store:
     async def update_device_code(self, device_hash: str, fields: dict) -> None:
         await self._device(device_hash).set(fields, merge=list(fields))
 
+    # -- LTI 1.3 (ARCHITECTURE §7) ---------------------------------------------
+
+    def _lti(self, coll: str, key: str):
+        return self.db.collection(f"lti_{coll}").document(key)
+
+    async def get_lti_registration(self, reg_id: str) -> dict | None:
+        return await self._get(self._lti("registrations", reg_id))
+
+    async def list_lti_registrations(self, issuer: str | None = None) -> list[dict]:
+        coll = self.db.collection("lti_registrations")
+        q = self._where(coll, "issuer", "==", issuer) if issuer else coll
+        return [s.to_dict() async for s in q.stream()]
+
+    async def put_lti_registration(self, reg_id: str, data: dict) -> None:
+        await self._lti("registrations", reg_id).set(data)
+
+    async def update_lti_registration(self, reg_id: str, fields: dict) -> None:
+        await self._lti("registrations", reg_id).set(fields, merge=list(fields))
+
+    async def get_lti_context(self, key: str) -> dict | None:
+        return await self._get(self._lti("contexts", key))
+
+    async def put_lti_context(self, key: str, data: dict) -> None:
+        await self._lti("contexts", key).set(data, merge=True)
+
+    async def get_lti_user(self, key: str) -> dict | None:
+        return await self._get(self._lti("users", key))
+
+    async def put_lti_user(self, key: str, data: dict) -> None:
+        await self._lti("users", key).set(data, merge=True)
+
+    async def put_lti_state(self, state: str, data: dict) -> None:
+        await self._lti("states", state).set(data)
+
+    async def pop_lti_state(self, state: str) -> dict | None:
+        ref = self._lti("states", state)
+        doc = await self._get(ref)
+        if doc is not None:
+            await ref.delete()
+        return doc
+
+    async def claim_lti_nonce(self, key: str, expires_at: dt.datetime) -> bool:
+        """Record a launch nonce; False when it was already used (atomic create)."""
+        try:
+            await self._lti("nonces", key).create({"expires_at": expires_at})
+        except Exception as e:  # google.api_core.exceptions.AlreadyExists / Conflict
+            if type(e).__name__ in ("AlreadyExists", "Conflict"):
+                return False
+            raise
+        return True
+
     # -- threads and turns (ARCHITECTURE §9.1) ---------------------------------
 
     def _thread(self, tid: str):

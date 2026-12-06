@@ -120,8 +120,13 @@ async def create_course(org_id: str, body: CourseCreate,
                         access: OrgAccess = Depends(require_org_role("instructor", "org_admin")),
                         principal: Principal = Depends(current_principal),
                         store: Store = Depends(get_store)):
+    return await new_course(store, org_id, body, principal.email, principal.name, "manual")
+
+
+async def new_course(store: Store, org_id: str, body: CourseCreate, email: str, name: str, source: str) -> dict:
+    """Create a course with *email* as its instructor (also used by LTI setup). 409 if it exists."""
     ch = make_course_handle(body.institution_id or org_id, body.term_id, body.course_id)
-    if await store.get_course(ch) is not None:
+    if not ch or await store.get_course(ch) is not None:
         raise HTTPException(409, f"Course '{ch}' already exists.")
     now = utcnow()
     course = {
@@ -130,12 +135,12 @@ async def create_course(org_id: str, body: CourseCreate,
         "course_name": body.course_name, "course_topics": body.course_topics,
         "enrollment_mode": body.enrollment_mode, "lti_managed": body.enrollment_mode == "lti",
         # v1-compatible fields (read by v1 endpoints and authz legacy checks)
-        "instructor_gmail": principal.email, "instructor_email": principal.email,
-        "instructor_name": principal.name, "created_by": principal.email, "created_at": now,
+        "instructor_gmail": email, "instructor_email": email,
+        "instructor_name": name, "created_by": email, "created_at": now,
         "folder_name": f"{getattr(config, 'bucket_name', '')}/{ch}/",
         "isactive_tutor": True, "student_rate_limit": None, "student_rate_limit_window": None,
     }
     await store.create_course(ch, course)
-    await store.set_member(ch, principal.email, "instructor", "active", "manual", name=principal.name)
+    await store.set_member(ch, email, "instructor", "active", source, name=name)
     bridge.cache_course(ch, course)
     return course

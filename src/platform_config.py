@@ -103,6 +103,15 @@ class ContextCache(_Section):
     retry_uncacheable_s: int = Field(ge=60)
 
 
+class Lti(_Section):
+    state_ttl_s: int = Field(ge=60, le=3600)
+    clock_skew_s: int = Field(ge=0, le=600)
+    jwks_cache_s: int = Field(ge=60)
+    jwks_refresh_min_s: int = Field(ge=0)
+    setup_ticket_ttl_s: int = Field(ge=60, le=24 * 3600)
+    require_state_cookie: bool
+
+
 class Blobs(_Section):
     upload_url_ttl_s: int = Field(ge=60, le=7 * 24 * 3600)
     download_url_ttl_s: int = Field(ge=60, le=7 * 24 * 3600)
@@ -150,6 +159,7 @@ class PlatformConfig(_Section):
     cache: Cache
     usage: Usage
     context_cache: ContextCache
+    lti: Lti
     blobs: Blobs
     media_limits: MediaLimits
 

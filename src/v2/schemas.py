@@ -208,3 +208,82 @@ class GradeRun(BaseModel):
 
 class GradeRelease(BaseModel):
     release: bool = True
+
+
+# ---------------------------------------------------------------------------
+# LTI registrations (platform admin)
+# ---------------------------------------------------------------------------
+
+def _lti_url(v: str) -> str:
+    from urllib.parse import urlsplit
+    u = urlsplit((v or "").strip())
+    local = u.hostname in ("localhost", "127.0.0.1") or (u.hostname or "").endswith(".localhost")
+    if u.scheme != "https" and not (u.scheme == "http" and local):
+        raise ValueError("must be an https URL (http only for localhost)")
+    if not u.hostname:
+        raise ValueError("must be an absolute URL")
+    return v.strip()
+
+
+def _deployments(v: list[str] | None) -> list[str] | None:
+    if v is None:
+        return None
+    out = []
+    for d in v:
+        d = str(d).strip()
+        if not d or len(d) > 255:
+            raise ValueError("deployment ids must be 1-255 characters")
+        if d not in out:
+            out.append(d)
+    return out
+
+
+def _domains(v: list[str] | None) -> list[str] | None:
+    if v is None:
+        return None
+    out = []
+    for d in v:
+        d = str(d).strip().lower().lstrip("@")
+        if d != "*" and not re.match(r"^[a-z0-9.-]+\.[a-z]{2,}$", d):
+            raise ValueError(f"not a domain: {d!r} (use '*' to trust every LMS email)")
+        out.append(d)
+    return out
+
+
+class LtiRegistrationCreate(BaseModel):
+    name: str = Field(default="", max_length=200, description="e.g. 'IISc Moodle'")
+    issuer: str = Field(min_length=1, max_length=500, description="The platform's iss (its base URL)")
+    client_id: str = Field(min_length=1, max_length=255)
+    auth_login_url: str
+    auth_token_url: str
+    jwks_url: str
+    deployment_ids: list[str] = Field(default_factory=list, max_length=100)
+    org_id: str | None = Field(default=None, description="Courses created from launches go to this org")
+    email_domains: list[str] = Field(
+        default_factory=list, max_length=50,
+        description="LMS emails in these domains become AI-TA identities ('*' = any); others get synthetic ids")
+
+    _urls = field_validator("auth_login_url", "auth_token_url", "jwks_url")(classmethod(lambda cls, v: _lti_url(v)))
+    _deps = field_validator("deployment_ids")(classmethod(lambda cls, v: _deployments(v)))
+    _doms = field_validator("email_domains")(classmethod(lambda cls, v: _domains(v)))
+
+    @field_validator("issuer")
+    @classmethod
+    def _iss(cls, v: str) -> str:
+        return v.strip()
+
+
+class LtiRegistrationUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    auth_login_url: str | None = None
+    auth_token_url: str | None = None
+    jwks_url: str | None = None
+    deployment_ids: list[str] | None = Field(default=None, max_length=100)
+    org_id: str | None = None
+    email_domains: list[str] | None = Field(default=None, max_length=50)
+    status: Literal["active", "disabled"] | None = None
+
+    _urls = field_validator("auth_login_url", "auth_token_url", "jwks_url")(
+        classmethod(lambda cls, v: v if v is None else _lti_url(v)))
+    _deps = field_validator("deployment_ids")(classmethod(lambda cls, v: _deployments(v)))
+    _doms = field_validator("email_domains")(classmethod(lambda cls, v: _domains(v)))

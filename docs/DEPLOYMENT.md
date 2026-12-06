@@ -230,6 +230,12 @@ gcloud run deploy $SERVICE_NAME \
 | `FIRESTORE_PRIVATE_KEY_ID_KEY_NAME` | Name of secret for Firestore key ID | `firestore-key-id` |
 | `FIRESTORE_PRIVATE_KEY_KEY_NAME` | Name of secret for Firestore private key | `firestore-key` |
 | `GEMINI_API_KEY_NAME` | Name of secret for Gemini API key | `gemini-api-key` |
+| v2 ||
+| `ENABLE_V2` | Mount the v2 API at `/v2` | `1` |
+| `AITA_BLOB_BUCKET` | Media bucket (default `BUCKET_NAME`) | `ai-ta` |
+| `AITA_PUBLIC_URL` | Public origin, used in LTI redirect URIs | `https://ai-ta-xxxx.a.run.app` |
+| `LTI_TOOL_KEY_SECRET` | Secret Manager version with the LTI tool private key(s) | `projects/ai-ta-486602/secrets/lti-tool-key/versions/latest` |
+| `LTI_TOOL_PRIVATE_KEYS` | The same PEM text directly (local runs) | |
 
 ## Troubleshooting
 
@@ -309,3 +315,49 @@ v2 stores student and instructor media in Cloud Storage under `{org}/{course}/bl
 5. **Model access.** Vertex reads blobs straight from the bucket (`gs://` file parts). That works in the same project; it was checked live on 2026-12-06.
 
 Check the setup with `python scripts/v2_blob_smoke.py` (see its header). It reports each step and cleans up after itself.
+
+## LTI 1.3 (v2)
+
+AI-TA acts as an LTI 1.3 tool (ARCHITECTURE §7). The steps below are one-time setup for each deployment, then one registration for each LMS.
+
+1. **Public URL.** Cloud Run terminates TLS, so the app cannot tell its own public origin. Set `AITA_PUBLIC_URL` with `--update-env-vars` (for example `AITA_PUBLIC_URL=https://ai-ta-xxxx.a.run.app`). The LTI `redirect_uri` must match the URL registered in the LMS character for character.
+2. **Tool key.** Phase 5 only publishes this key; phase 6 signs grade and roster requests with it. Generate the key, store it in Secret Manager, and let the runtime account read it:
+
+   ```bash
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out lti-tool.pem
+   gcloud secrets create lti-tool-key --data-file=lti-tool.pem --project=ai-ta-486602
+   gcloud secrets add-iam-policy-binding lti-tool-key --project=ai-ta-486602 \
+     --member=serviceAccount:326056429620-compute@developer.gserviceaccount.com \
+     --role=roles/secretmanager.secretAccessor
+   # then deploy with --update-env-vars LTI_TOOL_KEY_SECRET=projects/ai-ta-486602/secrets/lti-tool-key/versions/latest
+   ```
+
+   To rotate the key, add a secret version that contains the new PEM followed by the old one. The first key signs, and both are published at `/v2/lti/jwks`. Drop the old key once the LMSs have refreshed their copy of the JWKS. For local runs, `LTI_TOOL_PRIVATE_KEYS` can hold the PEM text directly.
+3. **Firestore TTL.** Login states and launch nonces are short-lived. Let Firestore delete them:
+
+   ```bash
+   gcloud firestore fields ttls update expires_at --collection-group=lti_states --enable-ttl --project=ai-ta-486602
+   gcloud firestore fields ttls update expires_at --collection-group=lti_nonces --enable-ttl --project=ai-ta-486602
+   ```
+
+4. **In the LMS.** In Moodle, go to Site administration → Plugins → External tool → Manage tools → configure a tool manually. Use the URLs from `GET /v2/lti/config`:
+   - Tool URL: `…/v2/lti/launch`
+   - Initiate login URL: `…/v2/lti/login`
+   - Redirection URI: `…/v2/lti/launch`
+   - Public key type: Keyset URL, set to `…/v2/lti/jwks`
+   - LTI version: 1.3
+
+   Tick "share launcher's name" and "share email" if you want real identities. Moodle then shows its issuer (platform ID), client ID, deployment ID and its auth, token and keyset URLs.
+5. **Register the LMS in AI-TA** as a platform admin. `email_domains` lists the domains whose LMS emails are trusted as AI-TA identities. Users with any other email, or with no email, get a synthetic `lti-…@lti.local` id. `org_id` is the org that receives the courses instructors create from the LMS.
+
+   ```bash
+   curl -X POST "$AITA/v2/platform/lti/registrations" -H "Authorization: Bearer $ADMIN_TOKEN" \
+     -H 'Content-Type: application/json' -d '{
+       "name": "IISc Moodle", "issuer": "https://moodle.iisc.ac.in", "client_id": "…",
+       "auth_login_url": "https://moodle.iisc.ac.in/mod/lti/auth.php",
+       "auth_token_url": "https://moodle.iisc.ac.in/mod/lti/token.php",
+       "jwks_url": "https://moodle.iisc.ac.in/mod/lti/certs.php",
+       "deployment_ids": ["1"], "org_id": "iisc", "email_domains": ["iisc.ac.in"]}'
+   ```
+
+The first time an instructor launches the tool from an LMS course, they can create an AI-TA course or link an existing one. Students who launch before that see a "not set up yet" page. After the course is set up, each launch shows a one-time connect key that the notebook client exchanges for a token.

@@ -155,6 +155,12 @@ class DocumentRef:
                 if k in data:
                     current[k] = _resolve(current.get(k), data[k])
 
+    async def create(self, data: dict) -> None:
+        if self.path in self.db.docs:
+            from google.api_core.exceptions import AlreadyExists
+            raise AlreadyExists(f"Document already exists: {'/'.join(self.path)}")
+        self.db.docs[self.path] = _resolve(None, data)
+
     async def update(self, data: dict) -> None:
         if self.path not in self.db.docs:
             raise KeyError(f"No document to update: {'/'.join(self.path)}")

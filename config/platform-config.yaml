@@ -96,6 +96,17 @@ context_cache:
   create_after_requests: 2     # turns on the same prefix (per instance, within ttl) before creating
   retry_uncacheable_s: 86400   # after a failed create (model unsupported, too small), wait this long
 
+lti:
+  # LTI 1.3 tool (phase 5, ARCHITECTURE §7). Registrations are per LMS and
+  # managed by platform admins through /v2/platform/lti/registrations.
+  state_ttl_s: 600             # login → launch must complete within this
+  clock_skew_s: 300            # allowed exp/iat skew on platform id_tokens
+  jwks_cache_s: 3600           # platform JWKS kept this long
+  jwks_refresh_min_s: 30       # an unknown kid refetches at most this often per JWKS URL
+  setup_ticket_ttl_s: 1800     # an instructor has this long to create or link a course after launch
+  require_state_cookie: false  # true: the launch must come from the browser that started login
+                               # (breaks launches in iframes where third-party cookies are blocked)
+
 blobs:
   # Content-addressed media store (phase 4b step 3, ARCHITECTURE §15.3).
   # Bucket: $AITA_BLOB_BUCKET, else the deployment's BUCKET_NAME.

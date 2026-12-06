@@ -167,9 +167,55 @@ Mapping:
 
 Registrations live in `lti_registrations/{id}` (issuer, client_id, auth/token/JWKS URLs, deployment ids, org) and are managed by platform admins. Manual registration ships first; dynamic registration comes later.
 
-**Library choice:** PyLTI1p3 hasn't had a release since 2022 and has no FastAPI adapter. We implement the protocol directly on PyJWT (already a dependency, and it has `PyJWKClient`) plus `cryptography`. That's roughly 400 lines with a mock-platform test suite.
+**Library choice:** PyLTI1p3 hasn't had a release since 2022 and has no FastAPI adapter. We implement the protocol directly on PyJWT plus `cryptography`. Platform keys come from a small async JWKS cache rather than `PyJWKClient`, which fetches synchronously and would block the event loop.
 
-From a launch, the student lands on a page with the notebook download/open link and a device code pre-approved for the client, so no second sign-in is needed.
+From a launch, the student lands on a page with a one-time **connect key** and no second sign-in is needed. The key is a device code that is already approved, so a notebook client redeems it at `POST /v2/auth/token` like any other device code (§5.3).
+
+### 7.1 As built (phase 5)
+
+Code lives in `src/v2/lti/`: `keys.py`, `jwks.py`, `launch.py` and `routes.py`.
+
+| Endpoint | Notes |
+|---|---|
+| `POST/GET/PATCH /v2/platform/lti/registrations[/{reg_id}]` | Platform admin only. `reg_id` is a hash of (issuer, client_id), so a duplicate returns 409. URLs must be https; http is allowed only for localhost. `status: disabled` stops both login and launch. |
+| `GET /v2/lti/config` | Lists the URLs to enter in the LMS: login, launch/redirect and JWKS. |
+| `GET\|POST /v2/lti/login` | Finds the active registration by `iss` (and `client_id`). Checks any `lti_deployment_id` hint, and requires `target_link_uri` to be on this tool's host. Stores `lti_states/{state}` and redirects with `response_mode=form_post` and `prompt=none`. |
+| `POST /v2/lti/launch` | Runs the checks below. Handles `LtiResourceLinkRequest`; Deep Linking returns a "not yet" page until phase 6. |
+| `POST /v2/lti/setup` | The page shown on an instructor's first launch from an unmapped context posts here, either to create a course or to link one. It carries a signed setup ticket (HS256, `lti.setup_ticket_ttl_s`), so it works without cookies inside an LMS iframe. |
+| `GET /v2/lti/jwks` | Publishes the tool keys. The first key in `LTI_TOOL_PRIVATE_KEYS` (or in the Secret Manager version `LTI_TOOL_KEY_SECRET`) signs; every key is published. Each `kid` is the key's RFC 7638 thumbprint. Keys must be RSA of at least 2048 bits. |
+
+Launch checks, in order:
+
+1. The state exists, is used once and is unexpired.
+2. The token's `iss` matches the state, and the registration is active.
+3. The algorithm is RS256, RS384 or RS512.
+4. The signature verifies against the platform JWKS. A cached JWKS is kept for `lti.jwks_cache_s`. An unknown `kid` triggers a refetch, but at most once per `lti.jwks_refresh_min_s`.
+5. `aud` contains the client id, and `azp` is the client id whenever it is present or `aud` has more than one entry.
+6. `exp` and `iat` are within `lti.clock_skew_s`.
+7. The nonce equals the state's nonce and is used once. `lti_nonces/{hash}` is written with an atomic create.
+8. The version is `1.3.0`, and the deployment id is registered.
+
+The state cookie is set at login. It is checked only when `lti.require_state_cookie` is set, because third-party-cookie blocking would break iframe launches.
+
+Identity rules:
+
+- An LMS email becomes the AI-TA identity only when its domain is in the registration's `email_domains` (`*` trusts every domain) and it is not a platform admin. Platform admins sign in with Google.
+- In every other case, including a withheld email, the user gets a stable `lti-{hash}@lti.local` id.
+- The `(iss, sub)` → email mapping, once made, does not change.
+- A launch signs the browser session in as that identity.
+
+Membership rules:
+
+- A launch upserts `courses/{ch}/members/{email}` with `source: lti`, `lti_sub` and `lti_issuer`.
+- It never lowers an active role granted in AI-TA: manual, roster or legacy.
+- It never re-activates a `removed` member.
+- Institution roles grant nothing.
+
+Contexts and courses:
+
+- A course created from a launch goes in the registration's `org_id`, with `enrollment_mode: lti`.
+- Linking an existing course is limited to courses the instructor teaches in that org, and sets `lti_managed`.
+- `lti_contexts` records the NRPS and AGS URLs from each launch, for phase 6.
 
 ## 8. Notebook clients
 
@@ -315,10 +361,11 @@ courses/{ch}/workspaces/{..}/cells/{sha256}   small cell text (larger content go
 blobs/{sha256}                          course, kind, mime, size, status (pending|ready|rejected), derivatives, created_by (§15.3)
 courses/{ch}/members/{email}            role, status, source, lti_sub
 courses/{ch}/assignments/{aid}          format, assignment (normalized JSON), source_notebook (gs://), lti_lineitem
-lti_registrations/{reg_id}              issuer, client_id, auth_login_url, auth_token_url, jwks_url, deployment_ids[], org_id
-lti_contexts/{hash}                     issuer, deployment_id, context_id, course_handle, nrps_url, ags_lineitems_url
-lti_users/{hash}                        issuer, sub, email
-lti_states/{state}                      nonce, issuer, expires_at        (Firestore TTL)
+lti_registrations/{reg_id}              issuer, client_id, auth_login_url, auth_token_url, jwks_url, deployment_ids[], org_id, email_domains[], status
+lti_contexts/{hash}                     issuer, deployment_id, context_id, course_handle, reg_id, nrps_url, ags_lineitems_url, ags_scopes
+lti_users/{hash}                        issuer, sub, email, lms_email, synthetic, name
+lti_states/{state}                      nonce, issuer, reg_id, target_link_uri, expires_at   (Firestore TTL)
+lti_nonces/{hash}                       expires_at   (single-use launch nonces; Firestore TTL)
 device_codes/{device_code}              user_code, status, email, expires_at (TTL)
 threads/{tid}, threads/{tid}/turns/{n} see §9.1
 courses/{ch}/assignments/{aid}/submissions/{email}   responses, attempt, status, grade {total, max, questions, released}
