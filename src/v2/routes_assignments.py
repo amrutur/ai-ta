@@ -5,20 +5,28 @@ The notebook is parsed with ``aita_format`` and stored normalised at
 location (``Notebooks/{aid}``) and the v1 cache, so v1 /assist and /eval keep
 working for it. Students only ever see the redacted view (no solutions,
 rubrics or tests).
+
+Images in the instructor notebook move to the course's blob store at upload
+(ARCHITECTURE §15.3): the stored student notebook holds references, and
+``GET .../notebook`` puts the bytes back unless the client asks for
+references (``?inline=false``) and fetches blobs itself.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 
-from aita_format import Assignment, FormatError, read_assignment, release, trim_notebook
+from aita_format import Assignment, FormatError, extract_media, inline_media, media_refs, read_assignment, release, trim_notebook
 from aita_format import items as fmt_items
 from fastapi import APIRouter, Depends, HTTPException
 
 from platform_config import get as cfg
 from v2 import bridge
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
+from v2.blobstore import BlobStorage, get_blob_storage
+from v2.routes_blobs import USABLE, blob_path, limits_for
 from v2.schemas import AssignmentUpdate, AssignmentUpload
 from v2.store import Store, utcnow
 
@@ -59,11 +67,35 @@ def _warnings(a: Assignment) -> list[str]:
     return out
 
 
+async def _publish_media(store: Store, storage: BlobStorage, ch: str, found: dict, email: str) -> None:
+    """Store instructor images as public blobs of the course (deduplicated by hash)."""
+    if not found:
+        return
+    course = await store.get_course_cached(ch) or {}
+    metas = await store.get_blobs(ch, list(found))
+    new = [m for sha, m in found.items() if (metas.get(sha) or {}).get("status") not in USABLE]
+    limits = await limits_for(store, course)
+    if sum(len(m.data) for m in new) > int(limits.course_storage_gb * 1024 ** 3) - int(course.get("storage_bytes") or 0):
+        raise HTTPException(413, "The course's media storage is full; ask the platform operator.")
+    for m in new:
+        await storage.put(blob_path(course, ch, m.sha256), m.data, m.mime)
+        await store.put_blob(ch, m.sha256, {
+            "sha256": m.sha256, "kind": "image", "content_type": m.mime, "name": "", "size": len(m.data),
+            "status": "uploaded", "uploaders": [email], "public": True, "info": {},
+            "created_at": utcnow(), "created_by": email, "uploaded_at": utcnow()})
+    if new:
+        await store.add_course_storage(ch, sum(len(m.data) for m in new))
+    for sha, meta in metas.items():
+        if meta.get("status") in USABLE and not meta.get("public"):
+            await store.update_blob(ch, sha, {"public": True})
+
+
 @router.post("", status_code=201)
 async def upload_assignment(course_handle: str, body: AssignmentUpload,
                             _: CourseAccess = Depends(require_course_role("instructor")),
                             principal: Principal = Depends(current_principal),
-                            store: Store = Depends(get_store)):
+                            store: Store = Depends(get_store),
+                            storage: BlobStorage = Depends(get_blob_storage)):
     nb = trim_notebook(body.notebook, max_image_bytes=0)  # images are not stored in the rubric
     try:
         assignment = read_assignment(nb, format=body.format)
@@ -76,12 +108,20 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
     # Firestore documents are limited to 1 MiB (storage.max_assignment_bytes keeps headroom).
     if len(json.dumps(a_dict, default=str).encode()) > cfg().storage.max_assignment_bytes:
         raise HTTPException(413, "The assignment is too large to store. Clear large cell outputs and retry.")
+    # The student notebook keeps instructor images (as blob references).
+    max_img = int(cfg().blobs.publish_max_image_mb * 1024 * 1024 * 4 / 3)  # base64 length
+    with_images = trim_notebook(body.notebook, max_image_bytes=max_img, max_images=10_000)
     try:
-        student_nb, segs = release(nb, assignment)
+        student_nb, segs = release(with_images, assignment)
+        student_nb, found = extract_media(student_nb)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(422, f"Could not build the student notebook: {type(e).__name__}: {e}") from None
     if len(json.dumps(student_nb, default=str).encode()) > cfg().storage.max_release_bytes:
         raise HTTPException(413, "The student notebook is too large to store. Clear large cell outputs and retry.")
+    await _publish_media(store, storage, course_handle, found, principal.email)
+    media: dict[str, list[str]] = {}
+    for i, ref in media_refs(student_nb):
+        media.setdefault(segs[i].item_id, []).append(ref["sha256"])
 
     existing = await store.get_assignment(course_handle, body.assignment_id)
     now = utcnow()
@@ -106,6 +146,7 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
         "items": fmt_items.items(segs),
         "cells": [{"cell_id": sg.cell_id, "item_id": sg.item_id, "role": sg.role, "sha256": sg.sha256,
                    "blank_sha256": blanks.get(sg.cell_id)} for sg in segs],
+        "media": media,
         "created_at": now,
     })
 
@@ -115,7 +156,7 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
 
     return {**_summary(doc), "warnings": _warnings(assignment),
             "questions": [{"id": q.id, "points": q.points, "kind": q.kind} for q in assignment.questions],
-            "items": fmt_items.items(segs)}
+            "items": fmt_items.items(segs), "media": media}
 
 
 @router.get("")
@@ -140,11 +181,15 @@ async def get_assignment(course_handle: str, assignment_id: str,
 
 
 @router.get("/{assignment_id}/notebook")
-async def student_notebook(course_handle: str, assignment_id: str,
+async def student_notebook(course_handle: str, assignment_id: str, inline: bool = True,
                            access: CourseAccess = Depends(require_course_role("student")),
-                           store: Store = Depends(get_store)):
+                           store: Store = Depends(get_store),
+                           storage: BlobStorage = Depends(get_blob_storage)):
     """The stamped student notebook (ARCHITECTURE §15.2): solutions blanked,
-    every cell tagged with ``metadata.aita = {item_id, role, cell_id}``."""
+    every cell tagged with ``metadata.aita = {item_id, role, cell_id}``.
+
+    Images are inline by default; ``inline=false`` keeps the blob references
+    (``application/vnd.aita.blob+json``) for clients that fetch and cache blobs."""
     doc = await store.get_assignment(course_handle, assignment_id)
     if doc is None or (access.role not in _STAFF and doc.get("status") not in ("published", "closed")):
         raise HTTPException(404, f"Assignment '{assignment_id}' not found.")
@@ -152,6 +197,12 @@ async def student_notebook(course_handle: str, assignment_id: str,
     if rel is None:
         raise HTTPException(404, "This assignment was uploaded before stamped notebooks existed; re-upload it.")
     nb = rel["notebook"]
+    shas = sorted({ref["sha256"] for _, ref in media_refs(nb)})
+    if inline and shas:
+        course = await store.get_course_cached(course_handle) or {}
+        data = await asyncio.gather(*(storage.read(blob_path(course, course_handle, s)) for s in shas))
+        found = dict(zip(shas, data, strict=True))
+        nb = inline_media(nb, found.get)
     nb.setdefault("metadata", {}).setdefault("aita", {}).update(
         {"course_handle": course_handle, "assignment_id": assignment_id, "version": rel.get("version")})
     return nb

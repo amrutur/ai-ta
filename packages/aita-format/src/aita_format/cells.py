@@ -7,7 +7,7 @@ import json
 import re
 from typing import Any
 
-from .model import RESULT_MIME, Image, Outputs
+from .model import BLOB_MIME, RESULT_MIME, Image, Outputs
 
 Cell = dict[str, Any]
 Notebook = dict[str, Any]
@@ -67,6 +67,9 @@ def outputs(cell: Cell) -> Outputs:
             if RESULT_MIME in data:
                 out.results.update(result_of(data[RESULT_MIME]))
                 continue  # its text/plain is only a repr of the same object
+            if isinstance(data.get(BLOB_MIME), dict) and data[BLOB_MIME].get("sha256"):
+                out.blobs.append(dict(data[BLOB_MIME]))
+                continue
             img = next((m for m in ("image/png", "image/jpeg") if m in data), None)
             if img:
                 out.images.append(Image(mime=img, data=_text(data[img]).strip()))
@@ -82,6 +85,7 @@ def merge_outputs(items: list[Outputs]) -> Outputs:
         merged.error += o.error
         merged.images.extend(o.images)
         merged.results.update(o.results)
+        merged.blobs.extend(o.blobs)
     return merged
 
 
@@ -110,6 +114,8 @@ def trim_notebook(nb: Notebook, max_text_chars: int = 20_000, max_image_bytes: i
                         data.pop(mime)
                     else:
                         budget_images -= 1
+                elif mime == BLOB_MIME:
+                    pass  # a small reference; always kept
                 elif mime == RESULT_MIME:
                     if len(json.dumps(data[mime], default=str)) > max_text_chars:
                         data.pop(mime)  # truncated JSON is useless; drop it whole

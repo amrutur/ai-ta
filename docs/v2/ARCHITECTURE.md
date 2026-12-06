@@ -405,7 +405,7 @@ Clients send only cells whose hash differs from the last revision the server ack
  "order": ["c1", "c2", "…", "c17", "c18"]}
 ```
 
-- **Content hash:** `sha256(source "\0" outputs_text "\0" outputs_error ["\0" canonical_json(results)])`, with the results part present only when there are results (`aita_format.content_sha`; canonical JSON has sorted keys, compact separators and UTF-8). The server computes it after applying size limits, and the manifest's hashes for released cells use the same function, so a client compares a cell against the manifest to decide whether to send it. Contents are stored once per hash, so re-sending identical content is free. Clients in other languages must reproduce the canonical JSON exactly (number formatting in particular); a mismatch only costs a redundant upload.
+- **Content hash:** `sha256(source "\0" outputs_text "\0" outputs_error ["\0" canonical_json(results)] ["\0" "blobs:" sha,sha,…])`, with the results and blobs parts present only when non-empty (`aita_format.content_sha`; canonical JSON has sorted keys, compact separators and UTF-8). The server computes it after applying size limits, and the manifest's hashes for released cells use the same function, so a client compares a cell against the manifest to decide whether to send it. Contents are stored once per hash, so re-sending identical content is free. Clients in other languages must reproduce the canonical JSON exactly (number formatting in particular); a mismatch only costs a redundant upload.
 - **Structured results:** `results` is a JSON object of instructor-defined outputs, such as device state from a phone, Raspberry Pi, Arduino or Jetson, or metrics from a simulator (Isaac Sim, a simulated 5G network). The instructor's library displays it with the output type `application/vnd.aita.result+json` (`aita_format.RESULT_MIME`); clients and `aita_format` lift it out of the cell's outputs, merging several in order (later keys win). It is stored as canonical JSON (Firestore cannot hold nested arrays), limited by `storage.workspace_result_bytes`, and shown to the tutor and the grader as `{The cell results are}`. Results alone count as an answer. Large data (frames, point clouds, video) goes to the blob store (§15.3) and the results hold a reference.
 - **Ordering:** `order` (optional) lists every workspace cell id exactly once, in notebook order; anything else is a 422. Without it, existing cells keep their order and new cells are appended.
 - **Cells without a stamp:** a sent cell with no `item_id` keeps its previous attribution, or becomes `role: "scratch"` and belongs to the nearest stamped answer cell above it.
@@ -422,13 +422,18 @@ Clients send only cells whose hash differs from the last revision the server ack
 
 ### 15.3 Content-addressed blob store
 
-- **Storage:** Cloud Storage, at `gs://{bucket}/{org}/{course}/blobs/{sha256}`. Metadata lives in `blobs/{sha256}`.
+- **Storage:** Cloud Storage, at `gs://{bucket}/{org}/{course}/blobs/{sha256}`. Metadata lives in `courses/{ch}/blobs/{sha256}`: kind, content type, name, size, status (`pending`, `uploaded`, later `ready`), uploaders, whether it is public instructor media, and header info such as a point cloud's point count.
 - **Upload flow:**
-  1. The client hashes each file and calls `POST /v2/courses/{ch}/blobs:check {hashes}`.
-  2. For any hash the server lacks, it returns a short-lived signed upload URL, after checking type and size against the course's media limits (§15.4).
-  3. The client uploads directly to Cloud Storage, which avoids Cloud Run's 32 MiB request limit. Re-uploading identical content costs nothing.
-- **References:** notebooks and workspace cells refer to `sha256:…`, never inline bytes.
-- **Model input:** blobs go to the model as `gs://` file references (Vertex reads them directly), so their bytes do not pass through the API server on each turn.
+  1. The client hashes each file and calls `POST /v2/courses/{ch}/blobs:check {files: [{sha256, size, content_type, name}]}`.
+  2. For each file the server answers `present` (already stored: nothing to upload), `rejected` (type, size or course storage, with the reason) or `upload`. An `upload` answer carries a signed PUT URL to a staging path `_pending/{org}/{course}/{sha256}/{upload_id}`.
+  3. The client uploads directly to Cloud Storage, which avoids Cloud Run's 32 MiB request limit, then calls `POST …/blobs/{sha256}/complete {upload_id}`.
+  4. The server checks the actual size, the type's magic bytes, the LiDAR point count from the header, and the SHA-256 of the bytes, then copies the file into place. Without that hash check, anyone could store garbage under the hash of a file someone else will upload later.
+  - Abandoned staging uploads are removed by a bucket lifecycle rule. Re-uploading identical content costs nothing, and stored bytes count toward the course's storage limit (`courses/{ch}.storage_bytes`).
+- **Visibility:** a student can read blobs they uploaded or proved they hold (by checking the hash), plus instructor media; staff can read every blob of the course. `GET …/blobs/{sha256}` returns a short-lived signed download URL.
+- **References:** notebook outputs and attachments refer to blobs with the output type `application/vnd.aita.blob+json` (`{sha256, mime, size}`); workspace cells list them in `blobs`, which is part of the content hash. A tutor message can carry `attachments` (up to `max_attachments_per_message`).
+- **Model input:** blobs go to the model as `gs://` file parts that Vertex reads directly (checked live), so their bytes never pass through the API server.
+  - Images are sent as they are: a message's attachments, and the latest output image of the answer in the workspace.
+  - Video, audio and LiDAR are stored and verified now. They reach the model after processing (step 4); until then the prompt names them as attached but not viewable.
 - **Processing on upload:** a Cloud Run job or queue worker turns each upload into a model-ready form, cached by source hash. The blob is marked `ready` when done.
   - Images: resized copies.
   - Video: clipped and frame-sampled, sent with low media resolution, because video costs hundreds of tokens per second at default settings.
@@ -438,8 +443,8 @@ Clients send only cells whose hash differs from the last revision the server ack
   - **Canonical storage format:** binary little-endian **PLY**. It has arbitrary per-point properties (`x y z` float32, plus optional `intensity`, `ring`, `t`, `red green blue`), simple dependency-free readers and writers, and wide tool support (Open3D, CloudCompare, PCL).
   - **Adapters:** converters from **PCD** (ascii, binary, binary_compressed) and **LAS/LAZ** convert on upload. LAS scale, offset and CRS go into blob metadata, so the georeference is kept. The original is retained alongside.
   - **Model view:** the model cannot read point clouds, so the processor renders a top-down (BEV) image, a front view and a range image, plus a text summary: point count, bounds, density, intensity statistics.
-- **Instructor media:** at publish, images and attachments in the instructor notebook become blobs attached to their questions. They are part of the stable prompt prefix (§15.5). Student turns carry only student cells.
-- **Privacy:** signed URLs expire in minutes, and blob access is scoped to the course. A Cloud Storage lifecycle rule enforces a retention period per org (student video may show faces). Stored bytes count toward the org's quota.
+- **Instructor media:** at publish, images in the instructor notebook become public blobs of the course: output images, markdown attachments, and `data:` URIs in markdown, which are turned into attachments first. The release records them per item (`media`). `GET …/notebook` puts the bytes back for plain Jupyter and Colab; `?inline=false` returns references for clients that fetch and cache blobs themselves. Sending instructor media in the question block, as part of the stable prompt prefix (§15.5), comes with the explicit cache (step 5). Student turns carry only student cells.
+- **Privacy:** signed URLs expire in minutes (`blobs` in platform-config.yaml), and blob access is scoped to the course. A Cloud Storage lifecycle rule enforces a retention period per org (student video may show faces). Stored bytes count toward the org's quota.
 
 ### 15.4 Platform parameters and media limits
 
@@ -447,7 +452,7 @@ All platform-operator parameters live in [`config/platform-config.yaml`](../../c
 1. The shipped file.
 2. An operator file named by `AITA_PLATFORM_CONFIG`, deep-merged.
 3. Firestore `platform/config` runtime overrides, for `model_registry`, `default_quota` and `media_limits` only.
-4. Per-course overrides set by the platform operator (`courses/{ch}.media_limits`).
+4. Per-course overrides set by the platform operator (`courses/{ch}.media_limits`, via `PUT /v2/courses/{ch}/media-limits`, platform admin only). `GET …/media-limits` shows any member the effective limits and the storage used.
 
 Instructors cannot raise their own limits. Default media limits:
 

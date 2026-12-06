@@ -271,3 +271,41 @@ docker run -p 8080:8080 \
 ## Platform parameters
 
 The operator's tunable parameters (model chains, tutor history and prompt limits, timeouts, cache TTLs, quotas, media limits) are in `config/platform-config.yaml`, which ships in the image. To change them without editing the repo, put only the keys you want to change in a YAML file, mount it into the service (for example as a Secret Manager secret mounted as a file), and point `AITA_PLATFORM_CONFIG` at it. Add the variable with `--update-env-vars`, so the other variables are kept. The server validates the merged config at startup and refuses to start on an unknown key or an out-of-range value; check the revision logs if a deploy does not become ready. Model chains, the default quota and media limits can also be changed at runtime (Firestore `platform/config`), without a redeploy.
+
+## Media uploads (v2 blob store)
+
+v2 stores student and instructor media in Cloud Storage under `{org}/{course}/blobs/{sha256}` (ARCHITECTURE §15.3). Clients upload directly to the bucket with signed URLs, so files never pass through Cloud Run. One-time setup, using the project's values (`ai-ta-486602`, bucket `ai-ta`, runtime account `326056429620-compute@developer.gserviceaccount.com`):
+
+1. **Bucket.** It defaults to `BUCKET_NAME`. Set `AITA_BLOB_BUCKET` (with `--update-env-vars`) to use a separate bucket.
+2. **Signing.** Cloud Run credentials carry no private key, so URLs are signed with the IAM signBlob API. The runtime account needs the Token Creator role on itself:
+
+   ```bash
+   gcloud iam service-accounts add-iam-policy-binding 326056429620-compute@developer.gserviceaccount.com \
+     --member=serviceAccount:326056429620-compute@developer.gserviceaccount.com \
+     --role=roles/iam.serviceAccountTokenCreator --project=ai-ta-486602
+   ```
+
+   It also needs `roles/storage.objectAdmin` on the bucket; the default compute account usually has project-wide Editor, which covers this.
+3. **Browser uploads (CORS).** The JupyterLab panel uploads from the browser. Allow `PUT` and `GET` with a `Content-Type` header:
+
+   ```bash
+   cat > cors.json <<'JSON'
+   [{"origin": ["*"], "method": ["PUT", "GET"], "responseHeader": ["Content-Type"], "maxAgeSeconds": 3600}]
+   JSON
+   gcloud storage buckets update gs://ai-ta --cors-file=cors.json
+   ```
+
+   Signed URLs carry the authorisation, so a wildcard origin does not open the bucket. Narrow it to your JupyterHub origins if you prefer.
+4. **Lifecycle.** Uploads that were never verified (the client did not call `/complete`) stay under `_pending/`. Delete them after a day:
+
+   ```bash
+   cat > lifecycle.json <<'JSON'
+   {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1, "matchesPrefix": ["_pending/"]}}]}
+   JSON
+   gcloud storage buckets update gs://ai-ta --lifecycle-file=lifecycle.json
+   ```
+
+   This replaces any lifecycle rules the bucket already has, so merge them first (`gcloud storage buckets describe gs://ai-ta --format="default(lifecycle_config)"`). Add an age rule on an `{org}/` prefix if an org's retention policy requires one.
+5. **Model access.** Vertex reads blobs straight from the bucket (`gs://` file parts). That works in the same project; it was checked live on 2026-12-06.
+
+Check the setup with `python scripts/v2_blob_smoke.py` (see its header). It reports each step and cleans up after itself.

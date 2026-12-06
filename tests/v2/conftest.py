@@ -8,7 +8,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 import config
 from tests.v2.fake_firestore import FakeFirestore, FieldFilter, Increment
-from v2 import authz
+from v2 import authz, blobstore
 from v2.app import build_router
 from v2.store import Store
 
@@ -26,11 +26,17 @@ def store(fdb):
 
 
 @pytest.fixture
-def app(store):
+def blobs():
+    return blobstore.MemoryBlobStorage()
+
+
+@pytest.fixture
+def app(store, blobs):
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="test-session-secret")
     app.include_router(build_router())
     app.dependency_overrides[authz.get_store] = lambda: store
+    app.dependency_overrides[blobstore.get_blob_storage] = lambda: blobs
 
     @app.get("/_test/login")
     async def _login(request: Request, email: str, name: str = "Test User"):

@@ -95,6 +95,14 @@ class Cache(_Section):
     max_parsed_assignments: int = Field(ge=1)
 
 
+class Blobs(_Section):
+    upload_url_ttl_s: int = Field(ge=60, le=7 * 24 * 3600)
+    download_url_ttl_s: int = Field(ge=60, le=7 * 24 * 3600)
+    max_files_per_check: int = Field(ge=1, le=500)
+    sniff_bytes: int = Field(ge=1024, le=10_000_000)
+    publish_max_image_mb: float = Field(gt=0)
+
+
 class Quota(_Section):
     monthly_tokens: int | None = Field(default=None, ge=0)
 
@@ -131,6 +139,7 @@ class PlatformConfig(_Section):
     storage: Storage
     cache: Cache
     usage: Usage
+    blobs: Blobs
     media_limits: MediaLimits
 
 

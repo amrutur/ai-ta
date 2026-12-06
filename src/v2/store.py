@@ -353,6 +353,27 @@ class Store:
     async def get_release(self, ch: str, aid: str) -> dict | None:
         return await self._get(self._release(ch, aid))
 
+    # -- blobs (ARCHITECTURE §15.3) --------------------------------------------
+
+    def _blob(self, ch: str, sha: str):
+        return self._course(ch).collection("blobs").document(sha)
+
+    async def get_blob(self, ch: str, sha: str) -> dict | None:
+        return await self._get(self._blob(ch, sha))
+
+    async def get_blobs(self, ch: str, shas: list[str]) -> dict[str, dict]:
+        docs = await asyncio.gather(*(self.get_blob(ch, s) for s in shas))
+        return {s: d for s, d in zip(shas, docs, strict=True) if d is not None}
+
+    async def put_blob(self, ch: str, sha: str, data: dict) -> None:
+        await self._blob(ch, sha).set(data)
+
+    async def update_blob(self, ch: str, sha: str, fields: dict) -> None:
+        await self._blob(ch, sha).set(fields, merge=list(fields))
+
+    async def add_course_storage(self, ch: str, nbytes: int) -> None:
+        await self.update_course(ch, {"storage_bytes": self._inc(nbytes)})
+
     def _workspace(self, ch: str, aid: str, email: str):
         return self._course(ch).collection("workspaces").document(f"{aid}__{norm_email(email)}")
 

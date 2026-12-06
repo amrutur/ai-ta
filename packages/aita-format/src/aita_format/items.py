@@ -65,23 +65,29 @@ def canonical_json(results: dict[str, Any] | None) -> str:
 
 
 def content_sha(source: str, outputs_text: str = "", outputs_error: str = "",
-                results: dict[str, Any] | None = None) -> str:
+                results: dict[str, Any] | None = None, blobs: list[str] | None = None) -> str:
     """Hash of a cell's content, used by clients and the server to detect changes::
 
-        sha256(source "\\0" outputs_text "\\0" outputs_error ["\\0" canonical_json(results)])
+        sha256(source "\\0" outputs_text "\\0" outputs_error
+               ["\\0" canonical_json(results)] ["\\0" "blobs:" sha,sha,...])
 
-    The results part is present only when there are results.
+    The results and blobs parts are present only when non-empty; *blobs* are
+    the sha256 of the cell's media references (output images), in order.
     """
     parts = [source or "", outputs_text or "", outputs_error or ""]
     if results:
         parts.append(canonical_json(results))
+    if blobs:
+        parts.append("blobs:" + ",".join(blobs))
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
 def cell_sha(cell: dict) -> str:
     """:func:`content_sha` of a notebook cell."""
-    o = C.outputs(cell) if C.cell_type(cell) == "code" else None
-    return content_sha(C.source(cell), o.text if o else "", o.error if o else "", o.results if o else None)
+    if C.cell_type(cell) != "code":
+        return content_sha(C.source(cell))
+    o = C.outputs(cell)
+    return content_sha(C.source(cell), o.text, o.error, o.results, [b["sha256"] for b in o.blobs])
 
 
 def cell_id_of(cell: dict, index: int) -> str:

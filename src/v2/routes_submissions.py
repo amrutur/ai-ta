@@ -77,7 +77,7 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
         try:
             nb = trim_notebook(body.notebook, max_text_chars=lim.submission_output_chars, max_image_bytes=0)
             found = {qid: {"text": r.text, "outputs_text": r.outputs.text, "outputs_error": r.outputs.error,
-                           "results": r.outputs.results}
+                           "results": r.outputs.results, "blobs": [b["sha256"] for b in r.outputs.blobs]}
                      for qid, r in extract_responses(nb, assignment).items()}
         except Exception as e:  # noqa: BLE001
             raise HTTPException(422, f"Could not read the notebook: {type(e).__name__}") from None
@@ -87,7 +87,8 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
         qid: {"text": _cut(r["text"], lim.submission_answer_chars),
               "outputs_text": _cut(r["outputs_text"], lim.submission_output_chars),
               "outputs_error": _cut(r["outputs_error"], lim.submission_output_chars // 4),
-              "results_json": canonical_json(r.get("results"))}
+              "results_json": canonical_json(r.get("results")),
+              "blobs": list(r.get("blobs") or [])}
         for qid, r in found.items()
     }
     answered = [q.id for q in assignment.questions

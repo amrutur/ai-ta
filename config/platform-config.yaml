@@ -83,6 +83,15 @@ usage:
   default_quota:
     monthly_tokens: null       # per org when the org has none; null = unlimited
 
+blobs:
+  # Content-addressed media store (phase 4b step 3, ARCHITECTURE §15.3).
+  # Bucket: $AITA_BLOB_BUCKET, else the deployment's BUCKET_NAME.
+  upload_url_ttl_s: 900        # signed PUT URL lifetime
+  download_url_ttl_s: 600      # signed GET URL lifetime
+  max_files_per_check: 50      # files per blobs:check request
+  sniff_bytes: 65536           # bytes read to check a file's type and LiDAR header
+  publish_max_image_mb: 10     # instructor images larger than this are dropped at publish
+
 media_limits:
   # Defaults for uploads (phase 4b step 3). Sizes in MB.
   image:

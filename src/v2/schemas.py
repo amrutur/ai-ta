@@ -11,6 +11,41 @@ _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 _AID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 
 
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _sha(v: str) -> str:
+    v = (v or "").strip().lower().removeprefix("sha256:")
+    if not _SHA256.match(v):
+        raise ValueError("expected a sha256 hex digest")
+    return v
+
+
+class BlobFile(BaseModel):
+    sha256: str
+    size: int = Field(gt=0)
+    content_type: str = Field(default="", max_length=100)
+    name: str = Field(default="", max_length=255, description="Original file name (LiDAR is typed by extension)")
+
+    @field_validator("sha256")
+    @classmethod
+    def _hex(cls, v: str) -> str:
+        return _sha(v)
+
+
+class BlobCheck(BaseModel):
+    files: list[BlobFile] = Field(min_length=1, max_length=500)
+
+
+class MediaLimitsSet(BaseModel):
+    media_limits: dict[str, Any] | None = Field(
+        description="Partial media_limits deep-merged over the platform defaults; null clears the override")
+
+
+class BlobComplete(BaseModel):
+    upload_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+
+
 class OrgCreate(BaseModel):
     org_id: str = Field(description="Short slug, e.g. 'iisc'")
     name: str = Field(min_length=2, max_length=200)
@@ -119,6 +154,13 @@ class WorkspaceCell(BaseModel):
     results: dict[str, Any] | None = Field(
         default=None, description="Instructor-defined structured outputs (aita_format.RESULT_MIME), "
                                   "e.g. device state or simulation metrics")
+    blobs: list[str] = Field(default_factory=list, max_length=20,
+                             description="sha256 of media in the cell's outputs, uploaded via blobs:check")
+
+    @field_validator("blobs")
+    @classmethod
+    def _hex(cls, v: list[str]) -> list[str]:
+        return [_sha(x) for x in v]
 
 
 class WorkspaceSync(BaseModel):
@@ -132,6 +174,14 @@ class WorkspaceSync(BaseModel):
 
 class TutorMessage(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
+    attachments: list[str] = Field(default_factory=list, max_length=20,
+                                   description="sha256 of uploaded blobs (images, video, audio, LiDAR)")
+
+    @field_validator("attachments")
+    @classmethod
+    def _hex(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(_sha(x) for x in v))
+
     workspace: WorkspaceSync | None = Field(
         default=None, description="Changed cells since the last sync; preferred over `notebook`")
     notebook: dict[str, Any] | None = Field(

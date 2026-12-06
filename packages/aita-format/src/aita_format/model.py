@@ -21,6 +21,11 @@ EPILOGUE = "_epilogue"
 # it reaches the platform as ``Outputs.results`` (ARCHITECTURE §15.2).
 RESULT_MIME = "application/vnd.aita.result+json"
 
+# A reference to media held in the platform's blob store, in place of inline
+# bytes: ``{"sha256": hex, "mime": "image/png", "size": n}``. Used in cell
+# outputs and markdown attachments of released notebooks (ARCHITECTURE §15.3).
+BLOB_MIME = "application/vnd.aita.blob+json"
+
 
 @dataclass
 class Image:
@@ -34,9 +39,10 @@ class Outputs:
     error: str = ""
     images: list[Image] = field(default_factory=list)
     results: dict[str, Any] = field(default_factory=dict)  # RESULT_MIME outputs, merged in order
+    blobs: list[dict[str, Any]] = field(default_factory=list)  # BLOB_MIME references, in order
 
     def is_empty(self) -> bool:
-        return not (self.text or self.error or self.images or self.results)
+        return not (self.text or self.error or self.images or self.results or self.blobs)
 
     def to_v1(self) -> dict[str, Any]:
         """Shape expected by the v1 server (``output`` field of /assist)."""

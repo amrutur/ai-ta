@@ -42,7 +42,9 @@ from v2.authz import (
     require_course_role,
     resolve_course_access,
 )
+from v2.blobstore import BlobStorage, get_blob_storage
 from v2.llm import LLM, Retriever, Usage, get_llm, get_retriever
+from v2.routes_blobs import blob_path, can_read, limits_for
 from v2.schemas import ThreadOpen, TutorMessage
 from v2.store import Store, utcnow
 
@@ -210,12 +212,32 @@ def _public_error(exc: BaseException) -> str:
     return public_error_message(exc)
 
 
+async def _resolve_blobs(store: Store, storage: BlobStorage, course: dict, ch: str, shas: list[str],
+                         email: str, staff: bool) -> list[dict]:
+    """``[{"sha256", "kind", "name", "part"}]``; images become ``file_data`` parts
+    (read by Vertex from the bucket). Other kinds await processing (step 4)."""
+    if not shas:
+        return []
+    metas = await store.get_blobs(ch, shas)
+    out = []
+    for s in shas:
+        m = metas.get(s)
+        if not can_read(m, email, staff):
+            raise HTTPException(404, f"Attachment {s[:12]}... not found; upload it via blobs:check first.")
+        part = None
+        if m["kind"] == "image":
+            part = {"file_data": {"file_uri": storage.uri(blob_path(course, ch, s)), "mime_type": m["content_type"]}}
+        out.append({"sha256": s, "kind": m["kind"], "name": m.get("name") or "", "part": part})
+    return out
+
+
 @router.post("/threads/{thread_id}/messages")
 async def post_message(thread_id: str, body: TutorMessage,
                        principal: Principal = Depends(current_principal),
                        store: Store = Depends(get_store),
                        llm: LLM = Depends(get_llm),
-                       retriever: Retriever = Depends(get_retriever)):
+                       retriever: Retriever = Depends(get_retriever),
+                       storage: BlobStorage = Depends(get_blob_storage)):
     # Reads: thread, then {course, assignment} in parallel (cached), then
     # {membership, quota} in parallel (fresh). See ARCHITECTURE §15.6.
     thread = await store.get_thread(thread_id)
@@ -258,6 +280,10 @@ async def post_message(thread_id: str, body: TutorMessage,
         snapshot = tutor.snapshot_from_workspace(answers, question.id, ws["rev"])
         prior = tutor.prior_answers(assignment, question, answers)
         new_snapshot = True
+        # Like the notebook path, the model sees the answer's most recent image.
+        media = await _resolve_blobs(store, storage, course, ch, snapshot.blobs, principal.email, staff)
+        images = [m["part"] for m in media if m["part"]]
+        snapshot.media = images[-1:]
     elif body.notebook is not None and question is not None:
         try:
             snapshot = tutor.snapshot_from_notebook(body.notebook, assignment, question.id)
@@ -265,10 +291,17 @@ async def post_message(thread_id: str, body: TutorMessage,
         except Exception as e:  # noqa: BLE001
             raise HTTPException(422, f"Could not read the notebook: {type(e).__name__}") from None
 
+    attachments = []
+    if body.attachments:
+        limit = (await limits_for(store, course)).max_attachments_per_message
+        if len(body.attachments) > limit:
+            raise HTTPException(422, f"At most {limit} attachments per message.")
+        attachments = await _resolve_blobs(store, storage, course, ch, body.attachments, principal.email, staff)
+
     _claim(thread_id)
     n = int(thread.get("turn_count") or 0) + 1
     ctx = _TurnContext(store, llm, retriever, principal.email, course, ch, aid, thread, assignment,
-                       question, snapshot, new_snapshot, body, n, staff, quota, prior)
+                       question, snapshot, new_snapshot, body, n, staff, quota, prior, attachments)
     return StreamingResponse(ctx.run(), media_type="application/x-ndjson")
 
 
@@ -277,12 +310,13 @@ class _TurnContext:
     """State of one tutor turn; ``run`` is the NDJSON stream body."""
 
     def __init__(self, store, llm, retriever, email, course, ch, aid, thread, assignment, question,
-                 snapshot, new_snapshot, body, n, staff, quota, prior=None):
+                 snapshot, new_snapshot, body, n, staff, quota, prior=None, attachments=None):
         self.store, self.llm, self.retriever = store, llm, retriever
         self.thread = thread
         self.email, self.course, self.ch, self.aid, self.tid = email, course, ch, aid, thread["thread_id"]
         self.assignment, self.question = assignment, question
         self.snapshot, self.new_snapshot, self.prior = snapshot, new_snapshot, prior or []
+        self.attachments = attachments or []
         self.body, self.n, self.staff, self.quota = body, n, staff, quota
 
     def _event_base(self) -> dict:
@@ -301,7 +335,7 @@ class _TurnContext:
                 )
                 system, messages = tutor.build_tutor_request(
                     self.course, self.assignment, self.question, turns, self.snapshot, self.body.message, rag,
-                    self.prior)
+                    self.prior, self.attachments)
                 stream = self.llm.stream("tutor", system, messages, preferred=self.course.get("ai_model") or None)
                 async for ev in _with_heartbeat(stream, cfg().tutor.heartbeat_s):
                     if ev is None:
@@ -353,6 +387,8 @@ class _TurnContext:
                         "client": self.body.client}
         if self.snapshot is not None:
             student_turn["snapshot"] = self.snapshot.to_doc()
+        if self.attachments:
+            student_turn["attachments"] = [{k: a[k] for k in ("sha256", "kind", "name")} for a in self.attachments]
         await self.store.put_turn(self.tid, self.n, student_turn)
         await self.store.put_turn(self.tid, self.n + 1, {
             "role": "tutor", "text": reply, "created_at": utcnow(), "model": model,

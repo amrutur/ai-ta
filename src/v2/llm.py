@@ -10,7 +10,9 @@ tests override with fakes, so prompt assembly and data flow are tested
 without Vertex AI.
 
 Messages are plain data: ``Message(role, parts)`` with parts
-``{"text": str}`` or ``{"inline_data": {"mime_type": str, "data": base64}}``.
+``{"text": str}``, ``{"inline_data": {"mime_type": str, "data": base64}}`` or
+``{"file_data": {"mime_type": str, "file_uri": "gs://..."}}`` (blob-store media,
+read by Vertex directly, so the bytes never pass through the API server).
 """
 
 from __future__ import annotations
@@ -100,6 +102,9 @@ def _to_genai(messages: list[Message]):
             elif "inline_data" in p:
                 d = p["inline_data"]
                 parts.append(types.Part.from_bytes(data=base64.b64decode(d["data"]), mime_type=d["mime_type"]))
+            elif "file_data" in p:
+                d = p["file_data"]
+                parts.append(types.Part.from_uri(file_uri=d["file_uri"], mime_type=d["mime_type"]))
         out.append(types.Content(role=m.role, parts=parts))
     return out
 

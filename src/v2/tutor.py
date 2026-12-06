@@ -67,6 +67,8 @@ class Snapshot:
     answer_sha256: str = ""
     found: bool = True               # False: the question was not located in the notebook
     results: dict = field(default_factory=dict)  # instructor-defined structured outputs
+    blobs: list[str] = field(default_factory=list)  # sha256 of the answer's output media (workspace)
+    media: list[dict] = field(default_factory=list)  # file_data parts for the model; prompt only, never stored
 
     def to_doc(self) -> dict:
         return {
@@ -78,6 +80,7 @@ class Snapshot:
             "answer_sha256": self.answer_sha256,
             "found": self.found,
             "results_json": _cut(canonical_json(self.results), _t().snapshot_store_chars // 4),
+            "blobs": self.blobs,
         }
 
     @classmethod
@@ -89,7 +92,8 @@ class Snapshot:
         except ValueError:  # cut when stored
             results = {}
         return cls(d.get("answer_text", ""), d.get("outputs_text", ""), d.get("outputs_error", ""),
-                   None, d.get("notebook_sha256", ""), d.get("answer_sha256", ""), d.get("found", True), results)
+                   None, d.get("notebook_sha256", ""), d.get("answer_sha256", ""), d.get("found", True), results,
+                   list(d.get("blobs") or []))
 
 
 def snapshot_from_notebook(nb: dict, assignment: Assignment, question_id: str) -> Snapshot:
@@ -117,7 +121,8 @@ def snapshot_from_workspace(answers: dict[str, dict], question_id: str, rev: int
     if a is None:
         return Snapshot(notebook_sha256=f"ws:{rev}", found=False)
     return Snapshot(answer_text=a["text"], outputs_text=a["outputs_text"], outputs_error=a["outputs_error"],
-                    notebook_sha256=f"ws:{rev}", answer_sha256=_sha(a["text"]), results=a.get("results") or {})
+                    notebook_sha256=f"ws:{rev}", answer_sha256=_sha(a["text"]), results=a.get("results") or {},
+                    blobs=list(a.get("blobs") or []))
 
 
 def prior_answers(assignment: Assignment, question: Question | None,
@@ -206,8 +211,13 @@ def question_block(assignment: Assignment, question: Question | None, rag: str =
 
 
 def current_message(question: Question | None, snapshot: Snapshot | None, message: str,
-                    prior: list[tuple[str, str]] | None = None) -> Message:
-    """The volatile tail: earlier answers, the student's answer as of now, and their message."""
+                    prior: list[tuple[str, str]] | None = None,
+                    attachments: list[dict] | None = None) -> Message:
+    """The volatile tail: earlier answers, the student's answer as of now, and their message.
+
+    *attachments* are ``{"kind", "name", "part"}``; ``part`` is a ``file_data``
+    part the model can read, or None for media not yet processed (step 4).
+    """
     sec: list[str] = []
     if prior:
         sec.append("{Student's answers to earlier questions are}\n"
@@ -225,18 +235,26 @@ def current_message(question: Question | None, snapshot: Snapshot | None, messag
             if snapshot.results:
                 sec.append("{The cell results are} " + _cut(canonical_json(snapshot.results), _t().output_chars))
     sec.append("{Student's comment is} " + message)
+    if attachments:
+        names = [f"{a['kind']} {a.get('name') or ''}".strip()
+                 + ("" if a.get("part") else " (cannot be viewed yet)") for a in attachments]
+        sec.append("{The student attached} " + "; ".join(names))
     parts: list[dict] = [{"text": "\n\n".join(sec)}]
     if snapshot is not None and snapshot.image:
         parts.append({"inline_data": snapshot.image})
+    if snapshot is not None:
+        parts.extend(snapshot.media)
+    parts.extend(a["part"] for a in attachments or [] if a.get("part"))
     return Message("user", parts)
 
 
 def build_tutor_request(course: dict, assignment: Assignment, question: Question | None,
                         turns: list[dict], snapshot: Snapshot | None, message: str,
-                        rag: str = "", prior: list[tuple[str, str]] | None = None) -> tuple[str, list[Message]]:
+                        rag: str = "", prior: list[tuple[str, str]] | None = None,
+                        attachments: list[dict] | None = None) -> tuple[str, list[Message]]:
     system = system_prompt(course) + "\n\n" + question_block(assignment, question, rag)
     msgs = history_messages(turns)
-    msgs.append(current_message(question, snapshot, message, prior))
+    msgs.append(current_message(question, snapshot, message, prior, attachments))
     return system, msgs
 
 
