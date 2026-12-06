@@ -495,7 +495,19 @@ GOOGLE_CLOUD_PROJECT=$PROJECT_ID AITA_BLOB_BUCKET=$STAGING_BUCKET python scripts
   --token "$(gcloud auth print-access-token)" --sign-as $RUNTIME_SA
 ```
 
-Signing as `$RUNTIME_SA` from your machine needs your user to have Token Creator on that account too. If it fails on signing, every other step's result still counts.
+Signing as `$RUNTIME_SA` from your machine needs your own account to have Token Creator on the runtime account. Without it, the "signed URLs" check fails with `Permission 'iam.serviceAccounts.signBlob' denied`, and every other check's result still counts. To grant it (replace the email with your own):
+
+```bash
+gcloud iam service-accounts add-iam-policy-binding $RUNTIME_SA \
+  --member=user:you@example.com --role=roles/iam.serviceAccountTokenCreator --project=$PROJECT_ID
+```
+
+The grant can take a few minutes to take effect, and signing fails with the same error until it does. It lets your account act as the runtime account (sign URLs and mint tokens for it). Once the check passes you can remove it; the server does not need it:
+
+```bash
+gcloud iam service-accounts remove-iam-policy-binding $RUNTIME_SA \
+  --member=user:you@example.com --role=roles/iam.serviceAccountTokenCreator --project=$PROJECT_ID
+```
 
 For the LTI test against staging, see docs/v2/MOODLE_DEV.md, "Against the staging service".
 
