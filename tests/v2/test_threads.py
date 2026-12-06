@@ -155,13 +155,25 @@ def test_prompt_prefix_is_stable_across_turns(client, llm, fdb):
     assert "Six." in msgs[-1].plain_text()
 
 
-def test_course_material_refreshed_after_a_day(client, llm, fdb):
+def test_course_material_is_shared_per_question_and_refreshed_daily(client, llm, fdb):
     import datetime as dt
-    tid = open_thread(client)
-    ask(client, tid)
-    fdb.docs[("threads", tid)]["rag_at"] -= dt.timedelta(hours=25)
-    ask(client, tid)
+
+    from v2 import cache
+    t1, t2 = open_thread(client), open_thread(client, who=STUD2)
+    ask(client, t1)
+    ask(client, t2, who=STUD2)
+    assert len(llm.rag_calls) == 1  # one retrieval serves every student on the question
+    assert llm.stream_calls[0]["system"] == llm.stream_calls[1]["system"]  # identical, cacheable prefix
+    assert llm.stream_calls[0]["cache_label"] == f"{CH}/{AID}/dof"
+    fdb.docs[("courses", CH, "assignments", AID, "question_context", "dof")]["rag_at"] -= dt.timedelta(hours=25)
+    cache.clear()
+    ask(client, t1)
     assert len(llm.rag_calls) == 2
+    # An edited question (different retrieval query) is re-fetched at once.
+    fdb.docs[("courses", CH, "assignments", AID, "question_context", "dof")]["query_sha256"] = "old"
+    cache.clear()
+    ask(client, t1)
+    assert len(llm.rag_calls) == 3
 
 
 def test_reads_per_message_are_bounded(client, llm, fdb):

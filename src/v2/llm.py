@@ -27,6 +27,7 @@ from typing import Any, Protocol
 
 import model_registry
 from platform_config import get as cfg
+from v2 import llm_cache
 
 
 @dataclass
@@ -70,6 +71,7 @@ class StreamEvent:
     text: str = ""
     model: str | None = None
     usage: Usage | None = None
+    cache: dict | None = None  # on the first event when an explicit cache served the prefix
 
 
 @dataclass
@@ -81,7 +83,10 @@ class Completion:
 
 class LLM(Protocol):
     def stream(self, role: str, system: str, messages: list[Message],
-               preferred: str | None = None) -> AsyncIterator[StreamEvent]: ...
+               preferred: str | None = None, prefix: list[Message] | None = None,
+               cache_label: str | None = None) -> AsyncIterator[StreamEvent]:
+        """*system* + *prefix* are the stable part of the prompt; with a
+        *cache_label* they may be served from an explicit context cache."""
 
     async def generate(self, role: str, system: str, messages: list[Message],
                        preferred: str | None = None, json_schema: dict | None = None) -> Completion: ...
@@ -136,19 +141,50 @@ def _chunk_text(chunk: Any) -> str:
 
 
 class GenaiLLM:
-    """Real model access with registry fallback and a process-wide concurrency cap."""
+    """Real model access with registry fallback, explicit context caches for
+    stable prefixes, and a process-wide concurrency cap."""
 
-    def __init__(self, concurrency: int | None = None):
+    def __init__(self, concurrency: int | None = None, caches=None):
         self._sem = asyncio.Semaphore(concurrency or cfg().models.v2_concurrency)
+        self.caches = caches
 
     async def stream(self, role: str, system: str, messages: list[Message],
-                     preferred: str | None = None) -> AsyncIterator[StreamEvent]:
-        config = {"system_instruction": system} if system else None
+                     preferred: str | None = None, prefix: list[Message] | None = None,
+                     cache_label: str | None = None) -> AsyncIterator[StreamEvent]:
+        prefix = prefix or []
+        used: dict[str, Any] = {}
+
+        async def request_for(model: str, use_cache: bool):
+            handle = None
+            if use_cache and cache_label is not None and self.caches is not None:
+                handle = await self.caches.lookup(model, system, prefix, cache_label)
+            if handle is not None:
+                used["handle"] = handle
+                return _to_genai(messages), {"cached_content": handle.name}
+            used.pop("handle", None)
+            return _to_genai(prefix + messages), ({"system_instruction": system} if system else None)
+
         async with self._sem:
-            async for chunk, model in model_registry.generate_content_stream(
-                    role, _to_genai(messages), config=config, preferred=preferred):
-                meta = getattr(chunk, "usage_metadata", None)
-                yield StreamEvent(_chunk_text(chunk), model, Usage.from_genai(meta) if meta else None)
+            for use_cache in (True, False):
+                started = False
+                try:
+                    async for chunk, model in model_registry.generate_content_stream(
+                            role, None, preferred=preferred,
+                            request_for=lambda m, u=use_cache: request_for(m, u)):
+                        meta = getattr(chunk, "usage_metadata", None)
+                        ev = StreamEvent(_chunk_text(chunk), model, Usage.from_genai(meta) if meta else None)
+                        if not started and used.get("handle") is not None:
+                            h = used["handle"]
+                            ev.cache = {"name": h.name, "created": h.created, "tokens": h.tokens, "model": h.model}
+                        started = True
+                        yield ev
+                    return
+                except Exception as e:
+                    # The cache expired or was deleted under us: drop it, resend in full.
+                    if started or "handle" not in used or not llm_cache.is_cache_error(e):
+                        raise
+                    logging.warning("Context cache %s unusable (%s); retrying uncached", used["handle"].name, e)
+                    await self.caches.invalidate(used["handle"])
 
     async def generate(self, role: str, system: str, messages: list[Message],
                        preferred: str | None = None, json_schema: dict | None = None) -> Completion:
@@ -172,7 +208,9 @@ _llm: GenaiLLM | None = None
 def get_llm() -> LLM:
     global _llm
     if _llm is None:
-        _llm = GenaiLLM()
+        from v2.authz import get_store
+        _llm = GenaiLLM(caches=llm_cache.ContextCaches(llm_cache.StoreRegistry(get_store),
+                                                       model_registry._client))
     return _llm
 
 

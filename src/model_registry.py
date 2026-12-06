@@ -293,13 +293,18 @@ async def generate_content(role: str, contents: Any, config: Any = None,
 
 
 async def generate_content_stream(role: str, contents: Any, config: Any = None,
-                                  preferred: str | None = None, max_retries: int | None = None):
+                                  preferred: str | None = None, max_retries: int | None = None,
+                                  request_for: Any = None):
     """Streaming ``generate_content`` with the same fallback as above.
 
     Yields ``(chunk, model_used)``. Fallback and 429 retries only happen
     before the first chunk arrives: once text has reached the caller,
     switching models would produce a spliced reply, so later errors
     propagate.
+
+    *request_for*, if given, is ``async (model) -> (contents, config)`` and
+    replaces *contents*/*config* per candidate model: an explicit context
+    cache belongs to one model, so a fallback model needs the full request.
     """
     if max_retries is None:
         max_retries = cfg().models.stream_retries
@@ -308,6 +313,8 @@ async def generate_content_stream(role: str, contents: Any, config: Any = None,
     for model in resolve_chain(role, preferred):
         tried.append(model)
         attempt = 0
+        if request_for is not None:
+            contents, config = await request_for(model)
         while True:
             try:
                 stream = await _client().aio.models.generate_content_stream(

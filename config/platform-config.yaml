@@ -73,7 +73,7 @@ storage:
 cache:
   # In-process cache of rarely-changing reads; writes in the same process
   # invalidate immediately, other instances catch up within the TTL.
-  ttl_s: {course: 30, assignment: 30, org: 60, platform: 60}
+  ttl_s: {course: 30, assignment: 30, org: 60, platform: 60, question_context: 300, release: 300, llm_cache: 60}
   max_entries: 2048
   max_parsed_assignments: 256
 
@@ -82,6 +82,19 @@ usage:
   event_retention_days: 400    # usage_events TTL
   default_quota:
     monthly_tokens: null       # per org when the org has none; null = unlimited
+
+context_cache:
+  # Explicit Gemini context caches for the stable tutor prefix of a question
+  # (course prompt, rules, question, rubric, course material, instructor
+  # figures), shared by every student on that question (phase 4b step 5,
+  # ARCHITECTURE §15.5). Cached tokens are billed at a fraction of input
+  # price, but storage is billed per token-hour, so a cache is only created
+  # for a busy, large prefix and lives while it is used.
+  enabled: true
+  min_tokens: 4096             # estimated prefix size below which no cache is made
+  ttl_s: 1800                  # lifetime; extended while turns keep using it
+  create_after_requests: 2     # turns on the same prefix (per instance, within ttl) before creating
+  retry_uncacheable_s: 86400   # after a failed create (model unsupported, too small), wait this long
 
 blobs:
   # Content-addressed media store (phase 4b step 3, ARCHITECTURE §15.3).

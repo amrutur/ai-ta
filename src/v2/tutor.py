@@ -248,14 +248,27 @@ def current_message(question: Question | None, snapshot: Snapshot | None, messag
     return Message("user", parts)
 
 
+def figures_prefix(figures: list[dict] | None) -> list[Message]:
+    """The question's instructor figures as a fixed opening exchange, so they
+    sit in the stable prefix (and an explicit context cache) with the system
+    instruction rather than in every student message."""
+    if not figures:
+        return []
+    return [Message("user", [{"text": "{The question's figures are}"}, *figures]),
+            Message("model", [{"text": "I have the figures for this question."}])]
+
+
 def build_tutor_request(course: dict, assignment: Assignment, question: Question | None,
                         turns: list[dict], snapshot: Snapshot | None, message: str,
                         rag: str = "", prior: list[tuple[str, str]] | None = None,
-                        attachments: list[dict] | None = None) -> tuple[str, list[Message]]:
+                        attachments: list[dict] | None = None,
+                        figures: list[dict] | None = None) -> tuple[str, list[Message], list[Message]]:
+    """``(system, prefix, messages)``: *system* and *prefix* are identical for
+    every student on the question (cacheable); *messages* are this student's."""
     system = system_prompt(course) + "\n\n" + question_block(assignment, question, rag)
     msgs = history_messages(turns)
     msgs.append(current_message(question, snapshot, message, prior, attachments))
-    return system, msgs
+    return system, figures_prefix(figures), msgs
 
 
 # ---------------------------------------------------------------------------

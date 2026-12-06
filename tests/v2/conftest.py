@@ -85,15 +85,18 @@ class FakeLLM:
         self.stream_calls: list[dict] = []
         self.generate_calls: list[dict] = []
         self.usage = Usage(100, 20, 0, 5)
+        self.cache_event: dict | None = None  # what GenaiLLM reports when a context cache serves the prefix
 
-    async def stream(self, role, system, messages, preferred=None):
+    async def stream(self, role, system, messages, preferred=None, prefix=None, cache_label=None):
         from v2.llm import StreamEvent
-        self.stream_calls.append({"role": role, "system": system, "messages": messages, "preferred": preferred})
+        self.stream_calls.append({"role": role, "system": system, "messages": messages, "preferred": preferred,
+                                  "prefix": prefix or [], "cache_label": cache_label})
         if self.stream_error:
             raise self.stream_error
         for i, t in enumerate(self.reply):
             last = i == len(self.reply) - 1
-            yield StreamEvent(t, "fake-tutor", self.usage if last else None)
+            yield StreamEvent(t, "fake-tutor", self.usage if last else None,
+                              cache=self.cache_event if i == 0 else None)
 
     async def generate(self, role, system, messages, preferred=None, json_schema=None):
         from v2.llm import Completion, Usage

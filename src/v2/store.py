@@ -349,9 +349,33 @@ class Store:
 
     async def put_release(self, ch: str, aid: str, data: dict) -> None:
         await self._release(ch, aid).set(data)
+        cache.invalidate(self.db, "release", ch, aid)
 
     async def get_release(self, ch: str, aid: str) -> dict | None:
         return await self._get(self._release(ch, aid))
+
+    # -- explicit context caches and shared per-question context (§15.5) ------
+
+    async def get_llm_cache(self, key: str) -> dict | None:
+        return await self._cached("llm_cache", (key,), lambda: self._get(self.db.collection("llm_caches").document(key)))
+
+    async def put_llm_cache(self, key: str, doc: dict) -> None:
+        await self.db.collection("llm_caches").document(key).set(doc)
+        cache.invalidate(self.db, "llm_cache", key)
+
+    def _question_context(self, ch: str, aid: str, qid: str):
+        return self._assignment(ch, aid).collection("question_context").document(qid)
+
+    async def get_question_context(self, ch: str, aid: str, qid: str) -> dict | None:
+        return await self._cached("question_context", (ch, aid, qid),
+                                  lambda: self._get(self._question_context(ch, aid, qid)))
+
+    async def put_question_context(self, ch: str, aid: str, qid: str, doc: dict) -> None:
+        await self._question_context(ch, aid, qid).set(doc)
+        cache.invalidate(self.db, "question_context", ch, aid, qid)
+
+    async def get_release_cached(self, ch: str, aid: str) -> dict | None:
+        return await self._cached("release", (ch, aid), lambda: self.get_release(ch, aid))
 
     # -- blobs (ARCHITECTURE §15.3) --------------------------------------------
 

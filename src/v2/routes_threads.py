@@ -299,7 +299,7 @@ async def post_message(thread_id: str, body: TutorMessage,
     _claim(thread_id)
     n = int(thread.get("turn_count") or 0) + 1
     ctx = _TurnContext(store, llm, retriever, principal.email, course, ch, aid, thread, assignment,
-                       question, snapshot, new_snapshot, body, n, staff, quota, prior, attachments)
+                       question, snapshot, new_snapshot, body, n, staff, quota, prior, attachments, storage)
     return StreamingResponse(ctx.run(), media_type="application/x-ndjson")
 
 
@@ -308,13 +308,14 @@ class _TurnContext:
     """State of one tutor turn; ``run`` is the NDJSON stream body."""
 
     def __init__(self, store, llm, retriever, email, course, ch, aid, thread, assignment, question,
-                 snapshot, new_snapshot, body, n, staff, quota, prior=None, attachments=None):
+                 snapshot, new_snapshot, body, n, staff, quota, prior=None, attachments=None, storage=None):
         self.store, self.llm, self.retriever = store, llm, retriever
         self.thread = thread
         self.email, self.course, self.ch, self.aid, self.tid = email, course, ch, aid, thread["thread_id"]
         self.assignment, self.question = assignment, question
         self.snapshot, self.new_snapshot, self.prior = snapshot, new_snapshot, prior or []
         self.attachments = attachments or []
+        self.storage = storage
         self.body, self.n, self.staff, self.quota = body, n, staff, quota
 
     def _event_base(self) -> dict:
@@ -327,18 +328,22 @@ class _TurnContext:
             yield _nd({"type": "start", "thread_id": self.tid, "turn": self.n})
             reply, model, use = "", None, None
             try:
-                turns, rag = await asyncio.gather(
+                turns, rag, figures = await asyncio.gather(
                     self.store.recent_turns(self.tid, cfg().tutor.history_turns),
-                    self._thread_rag(),
+                    self._question_rag(),
+                    self._figures(),
                 )
-                system, messages = tutor.build_tutor_request(
+                system, prefix, messages = tutor.build_tutor_request(
                     self.course, self.assignment, self.question, turns, self.snapshot, self.body.message, rag,
-                    self.prior, self.attachments)
-                stream = self.llm.stream("tutor", system, messages, preferred=self.course.get("ai_model") or None)
+                    self.prior, self.attachments, figures)
+                stream = self.llm.stream("tutor", system, messages, preferred=self.course.get("ai_model") or None,
+                                         prefix=prefix, cache_label=self._cache_label())
                 async for ev in _with_heartbeat(stream, cfg().tutor.heartbeat_s):
                     if ev is None:
                         yield _nd({"type": "heartbeat"})
                         continue
+                    if ev.cache and ev.cache.get("created"):
+                        await self._record_cache(ev.cache)
                     model = ev.model or model
                     use = ev.usage or use
                     if ev.text:
@@ -365,19 +370,51 @@ class _TurnContext:
         finally:
             _busy.pop(self.tid, None)
 
-    async def _thread_rag(self) -> str:
-        """Course material for this thread, retrieved once and refreshed daily.
+    def _qkey(self) -> str:
+        return self.question.id if self.question else "_general"
 
-        Keyed on the question (not the message) so the prompt prefix stays
-        identical across turns and Gemini's implicit cache can reuse it.
+    def _cache_label(self) -> str:
+        return f"{self.ch}/{self.aid}/{self._qkey()}"
+
+    async def _question_rag(self) -> str:
+        """Course material for the question, shared by every student on it.
+
+        Retrieved once per question (not per message or per student) and
+        refreshed daily, so the prompt prefix is identical across turns and
+        students: one context cache serves them all (ARCHITECTURE §15.5).
         """
-        at = self.thread.get("rag_at")
-        if at is not None and utcnow() - _aware(at) < dt.timedelta(hours=cfg().tutor.rag_refresh_hours):
-            return self.thread.get("rag") or ""
-        rag = (await self.retriever(self.ch, tutor.rag_query(self.assignment, self.question)) or "")
-        rag = rag[:cfg().tutor.rag_chars]
-        await self.store.update_thread(self.tid, {"rag": rag, "rag_at": utcnow()})
+        query = tutor.rag_query(self.assignment, self.question)
+        qsha = hashlib.sha256(query.encode()).hexdigest()
+        doc = await self.store.get_question_context(self.ch, self.aid, self._qkey())
+        if doc and doc.get("query_sha256") == qsha and doc.get("rag_at") is not None and \
+                utcnow() - _aware(doc["rag_at"]) < dt.timedelta(hours=cfg().tutor.rag_refresh_hours):
+            return doc.get("rag") or ""
+        rag = (await self.retriever(self.ch, query) or "")[:cfg().tutor.rag_chars]
+        await self.store.put_question_context(self.ch, self.aid, self._qkey(),
+                                              {"rag": rag, "rag_at": utcnow(), "query_sha256": qsha})
         return rag
+
+    async def _figures(self) -> list[dict]:
+        """Model parts for the question's instructor images (from the release)."""
+        if self.question is None:
+            return []
+        rel = await self.store.get_release_cached(self.ch, self.aid)
+        shas = list(dict.fromkeys(((rel or {}).get("media") or {}).get(self.question.id, [])))
+        shas = shas[:cfg().tutor.max_images]
+        if not shas:
+            return []
+        metas, limits = await asyncio.gather(self.store.get_blobs(self.ch, shas), limits_for(self.store, self.course))
+        parts: list[dict] = []
+        for s in shas:
+            if metas.get(s):
+                parts += processor.model_parts(metas[s], self.storage, self.course, self.ch, limits)[0]
+        return parts
+
+    async def _record_cache(self, info: dict) -> None:
+        """Creating a context cache bills its tokens once as input (storage is billed hourly)."""
+        await usage.record(self.store, course=self.course, course_handle=self.ch, user=self.email,
+                           purpose="context_cache", role="tutor", model=info.get("model"),
+                           usage=Usage(input_tokens=int(info.get("tokens") or 0)), thread_id=self.tid)
 
     async def _save_turns(self, reply: str, model: str | None, use: Usage | None) -> None:
         now = utcnow()

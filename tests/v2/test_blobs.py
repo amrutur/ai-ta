@@ -318,3 +318,37 @@ def test_staff_can_attach_any_course_blob(client, blobs, llm):
     r = client.post(f"/v2/threads/{tid}/messages", headers=bearer(TA),
                     json={"message": "Compare", "attachments": [sha(PNG)]})
     assert ndjson(r)[-1]["type"] == "done"
+
+
+# ---------------------------------------------------------------------------
+# Instructor figures in the stable (cacheable) prompt prefix (§15.5)
+# ---------------------------------------------------------------------------
+
+def test_question_figures_go_in_the_cacheable_prefix(client, blobs, llm, fdb):
+    src = notebook()
+    fig = md("Consider this robot:\n![](attachment:robot.png)")
+    fig["attachments"] = {"robot.png": {"image/png": base64.b64encode(PNG).decode()}}
+    src["cells"].insert(2, fig)  # after the dof prompt
+    r = client.post(f"/v2/courses/{CH}/assignments", headers=bearer(PROF),
+                    json={"assignment_id": AID, "notebook": src, "publish": True})
+    assert r.json()["media"] == {"dof": [sha(PNG)]}
+    t_dof, t_jac = open_thread(client), open_thread(client, qid="jac")
+    ndjson(client.post(f"/v2/threads/{t_dof}/messages", headers=bearer(STUD), json={"message": "Help"}))
+    call = llm.stream_calls[-1]
+    uri = f"gs://test-bucket/iisc/{CH}/blobs/{sha(PNG)}"
+    assert call["prefix"][0].parts == [{"text": "{The question's figures are}"},
+                                       {"file_data": {"file_uri": uri, "mime_type": "image/png"}}]
+    assert call["prefix"][1].role == "model"
+    assert all("file_data" not in p for m in call["messages"] for p in m.parts)  # not per student
+    ndjson(client.post(f"/v2/threads/{t_jac}/messages", headers=bearer(STUD), json={"message": "Help"}))
+    assert llm.stream_calls[-1]["prefix"] == []  # jac has no figures
+
+
+def test_context_cache_creation_is_billed_once(client, llm, fdb):
+    tid = open_thread(client)
+    llm.cache_event = {"name": "cachedContents/9", "created": True, "tokens": 9000, "model": "fake-tutor"}
+    ndjson(client.post(f"/v2/threads/{tid}/messages", headers=bearer(STUD), json={"message": "Hi"}))
+    llm.cache_event = {"name": "cachedContents/9", "created": False, "tokens": 9000, "model": "fake-tutor"}
+    ndjson(client.post(f"/v2/threads/{tid}/messages", headers=bearer(STUD), json={"message": "Again"}))
+    events = [d for p, d in fdb.docs.items() if p[0] == "usage_events" and d["purpose"] == "context_cache"]
+    assert len(events) == 1 and events[0]["input_tokens"] == 9000 and events[0]["course_handle"] == CH

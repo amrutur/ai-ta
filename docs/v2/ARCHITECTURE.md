@@ -448,7 +448,7 @@ Clients send only cells whose hash differs from the last revision the server ack
     - Views: a top-down (BEV) image coloured by height and a front view (x-z density). Scans centred on a sensor at the origin also get a range image (azimuth × elevation, coloured by nearness); other clouds get a side view.
     - Summary: point count, fields, bounds and extent, offset, density, range from the sensor, intensity statistics, classes and CRS.
     - The model receives the summary and the views; clients can download the views and the canonical PLY from `GET …/blobs/{sha256}`.
-- **Instructor media:** at publish, images in the instructor notebook become public blobs of the course: output images, markdown attachments, and `data:` URIs in markdown, which are turned into attachments first. The release records them per item (`media`). `GET …/notebook` puts the bytes back for plain Jupyter and Colab; `?inline=false` returns references for clients that fetch and cache blobs themselves. Sending instructor media in the question block, as part of the stable prompt prefix (§15.5), comes with the explicit cache (step 5). Student turns carry only student cells.
+- **Instructor media:** at publish, images in the instructor notebook become public blobs of the course: output images, markdown attachments, and `data:` URIs in markdown, which are turned into attachments first. The release records them per item (`media`). `GET …/notebook` puts the bytes back for plain Jupyter and Colab; `?inline=false` returns references for clients that fetch and cache blobs themselves. The question's figures are sent in the stable prompt prefix (§15.5), so with an explicit cache they are paid for once per question, not once per student turn. Student turns carry only student cells.
 - **Privacy:** signed URLs expire in minutes (`blobs` in platform-config.yaml), and blob access is scoped to the course. A Cloud Storage lifecycle rule enforces a retention period per org (student video may show faces). Stored bytes count toward the org's quota.
 
 ### 15.4 Platform parameters and media limits
@@ -473,25 +473,30 @@ Instructors cannot raise their own limits. Default media limits:
 ### 15.5 Prompt layout for model-side caching
 
 Gemini discounts repeated prompt prefixes automatically (implicit caching). The tutor prompt is therefore ordered from most to least stable:
-1. **System instruction:** the course prompt and v2 rules, then the per-thread **question block**: context, question, rubric, rubric output, instructor media, and course material. Course material is retrieved once per thread, keyed on the question, and refreshed daily.
-2. The thread **history**.
-3. The **volatile tail:** the student's current answer, code output, attachments and message.
+1. **System instruction:** the course prompt and v2 rules, then the **question block**: context, question, rubric, rubric output and course material.
+   - Course material is retrieved once per question, not per message or per student, and kept in `courses/{ch}/assignments/{aid}/question_context/{qid}`. It is refreshed daily, or at once when the question changes (the record keeps the retrieval query's hash).
+2. **Prefix:** the question's instructor figures, as a fixed opening exchange (`{The question's figures are}` with the images, then a short model acknowledgement). The release records which figures belong to which question.
+3. The thread **history**.
+4. The **volatile tail:** the student's current answer, code output, attachments and message.
 
-Cached tokens are recorded in the usage ledger (`cached_tokens`).
+Parts 1 and 2 are identical for every student on a question. Cached tokens are recorded in the usage ledger (`cached_tokens`).
 
-**Measured on Vertex (global endpoint, 2026-12-06):**
+**Implicit caching, measured on Vertex (global endpoint, 2026-12-06):**
 - **Implicit caching is opportunistic.**
   - Unary calls on gemini-3.5-flash and 3.5-flash-lite sometimes reported 4k–12k cached tokens for a shared 10–16k-token prefix, in blocks of about 4k. Repeating the same experiment minutes later gave no hits.
   - gemini-3-flash-preview never reported hits.
   - **Streaming calls never reported cached tokens.**
   - Prefixes of 6–7k tokens with a varying tail never hit.
-- **Consequence:** the stable layout above is necessary but does not guarantee savings for streamed tutor turns.
+- **Consequence:** the stable layout is necessary but does not guarantee savings for streamed tutor turns, so v2 creates explicit caches.
 
-**Explicit caching (step 5):**
-- The question block is identical for every student on the same question: course material is retrieved by question, not by message.
-- One explicit Vertex context cache per (course prompt, assignment version, question) can therefore serve the whole class, with a TTL that covers a lab session. Creation is skipped below the minimum cacheable size.
-- **Cost:** cache storage is billed per hour, so the cache is created when a question gets traffic and allowed to expire.
-- This also covers large instructor media (a long PDF, a video). To share the block across students, the retrieved material moves from the thread to a per-question record.
+**Explicit context caches (`v2.llm_cache`, step 5):**
+- **What is cached:** the system instruction and prefix for one question on one model, as a Vertex *cached content*. Turns then send only history and tail, plus the cache's name. The key is a hash of (model, system, prefix), so an edited question, rubric, course prompt, course material or figure is a new cache, never a stale one.
+- **When a cache is made** (`context_cache` in platform-config.yaml): the prefix is estimated at `min_tokens` or more (default 4096), and the same prefix was requested `create_after_requests` times within `ttl_s` (default 2 in 30 min, counted per instance). Storage is billed per token-hour, so idle questions do not get caches.
+- **Lifetime:** `ttl_s`, extended whenever a turn finds less than half of it left. An idle question's cache expires on its own.
+- **Sharing:** a registry (`llm_caches/{key}`) lets every Cloud Run instance use the same cache. A failed create (a model without caching, a prefix below the model's minimum) is recorded and not retried for `retry_uncacheable_s`.
+- **Fallback:** a cache belongs to one model. When the chain falls back to another model, that model gets the full request (`model_registry` builds each candidate's request separately). If a cache has expired or been deleted under a turn, the turn is sent again uncached and the registry entry dropped.
+- **Billing:** creating a cache bills its tokens once as input, recorded as a `context_cache` usage event. Cached tokens on later turns appear as `cached_tokens`. Storage hours are not in the ledger yet.
+- **Measured live (gemini-3.5-flash, 2026-12-06, `scripts/v2_cache_smoke.py`):** student A's first turn was uncached and their second created the cache. Student B's first turn was then a hit: 5,887 of 5,912 input tokens came from the cache, on a streamed call, where implicit caching had never hit. The size estimate (characters / 4) overstated that prefix about 1.9x, because the repetitive test text tokenises compactly; it errs toward trying, and a create below the model's minimum is simply recorded as uncacheable.
 
 ### 15.6 Server-side request costs
 
