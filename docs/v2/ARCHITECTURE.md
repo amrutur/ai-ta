@@ -399,12 +399,14 @@ Clients send only cells whose hash differs from the last revision the server ack
 ```json
 {"base_rev": 41,
  "cells": [{"cell_id": "c17", "item_id": "q3b", "role": "answer", "cell_type": "code",
-            "source": "…", "outputs_text": "…", "outputs_error": ""}],
+            "source": "…", "outputs_text": "…", "outputs_error": "",
+            "results": {"pose_error_m": 0.04, "reached_goal": true}}],
  "removed": ["c19"],
  "order": ["c1", "c2", "…", "c17", "c18"]}
 ```
 
-- **Content hash:** `sha256(source + "\0" + outputs_text + "\0" + outputs_error)`. The server computes it; clients compute the same value to decide which cells changed. Contents are stored once per hash, so re-sending identical content is free.
+- **Content hash:** `sha256(source "\0" outputs_text "\0" outputs_error ["\0" canonical_json(results)])`, with the results part present only when there are results (`aita_format.content_sha`; canonical JSON has sorted keys, compact separators and UTF-8). The server computes it after applying size limits, and the manifest's hashes for released cells use the same function, so a client compares a cell against the manifest to decide whether to send it. Contents are stored once per hash, so re-sending identical content is free. Clients in other languages must reproduce the canonical JSON exactly (number formatting in particular); a mismatch only costs a redundant upload.
+- **Structured results:** `results` is a JSON object of instructor-defined outputs, such as device state from a phone, Raspberry Pi, Arduino or Jetson, or metrics from a simulator (Isaac Sim, a simulated 5G network). The instructor's library displays it with the output type `application/vnd.aita.result+json` (`aita_format.RESULT_MIME`); clients and `aita_format` lift it out of the cell's outputs, merging several in order (later keys win). It is stored as canonical JSON (Firestore cannot hold nested arrays), limited by `storage.workspace_result_bytes`, and shown to the tutor and the grader as `{The cell results are}`. Results alone count as an answer. Large data (frames, point clouds, video) goes to the blob store (§15.3) and the results hold a reference.
 - **Ordering:** `order` (optional) lists every workspace cell id exactly once, in notebook order; anything else is a 422. Without it, existing cells keep their order and new cells are appended.
 - **Cells without a stamp:** a sent cell with no `item_id` keeps its previous attribution, or becomes `role: "scratch"` and belongs to the nearest stamped answer cell above it.
 - **Placeholders:** an answer cell still holding its released placeholder counts as blank.
@@ -569,9 +571,21 @@ class ScoringModel(Protocol):
 - **Where models come from:** installed by the platform as Python entry points (`aita.scoring_models`); instructors choose and configure, they never upload code.
 - **Recomputation:** scores are derived data, recomputed whenever the model or its parameters change. The released, normalised score is what goes to the LMS (AGS).
 
-### 16.5 What v2 builds now so this needs no redesign
+### 16.5 Connected devices and simulators
 
-- Item ids and roles, the stamped notebook, and item-keyed workspaces (step 2).
+Cells can drive a connected device (a phone, Raspberry Pi, Arduino or Jetson) or a simulator, possibly in the cloud (Isaac Sim, a simulated 5G network), through instructor-provided libraries.
+- **Execution stays on the student's side.** The kernel on the student's machine talks to the device or simulator; the platform never executes cells or brokers device traffic.
+- **Only results enter the platform.** The instructor's library decides what to report and emits it as structured results (§15.2), so device state and metrics reach the tutor, the grader, guards (§16.1) and raw metrics (§16.3) as named fields rather than scraped text. Items can declare the fields they expect in `metadata.aita.results` (names, units, ranges) so the tutor sees them labelled and guards can refer to them.
+- **Trust.** Results computed on the student's machine can be fabricated. That does not matter for tutoring, but it does when results count toward a grade:
+  - A cloud simulator can sign its results with a key the platform issues per (student, assignment), or report them to the platform directly. The platform then marks those results as verified.
+  - Physical devices generally cannot prove their results. Instructors should treat them as self-reported, for example by grading the code and explanation and using device results as supporting evidence.
+- **Access to cloud simulators.** If a simulator needs per-student credentials, quotas or session limits, the platform is the natural broker, since it knows who is enrolled: it can issue short-lived per-student tokens that the instructor's library presents to the simulator.
+- **Privacy.** Device outputs can be personal data (a phone's location, camera or microphone). Only what the instructor's library reports enters the platform and reaches the LLM. A per-course setting will let the instructor declare which personal data a course collects, and results fields can be marked as never sent to the model.
+- **Runs.** Re-running a cell with identical output does not change its content, so the workspace never sees it. Clients report execution events (item, success or error, duration) separately when run counts matter for metrics.
+
+### 16.6 What v2 builds now so this needs no redesign
+
+- Item ids and roles, the stamped notebook, and item-keyed workspaces (step 2), including structured cell results (§16.5).
 - The reserved `cells` stream event and the `path` field on workspaces.
 - `next_activity()` (§14) becomes the graph policy entry point.
 - Learning objectives and the hidden assessment supply the guard inputs.

@@ -54,6 +54,8 @@ def scoring_prompt(q: Question, answer: dict, rag: str = "") -> str:
     out = "\n".join(x for x in (answer.get("outputs_text", ""), answer.get("outputs_error", "")) if x)
     if out:
         p += " {The student's code output is:} " + _cut(out, 20_000)
+    if answer.get("results_json"):
+        p += " {The student's cell results are:} " + _cut(answer["results_json"], 20_000)
     return p + "."
 
 
@@ -66,7 +68,8 @@ def parse_marks(text: str, max_marks: float) -> float:
 
 async def grade_question(llm: LLM, retriever: Retriever, store: Store, course: dict, ch: str,
                          student: str, q: Question, answer: dict | None) -> dict:
-    if not answer or not (answer.get("text", "").strip() or answer.get("outputs_text", "").strip()):
+    if not answer or not (answer.get("text", "").strip() or answer.get("outputs_text", "").strip()
+                          or answer.get("results_json")):
         return {"marks": 0.0, "max": q.points, "feedback": "No answer submitted.", "model": None}
     try:
         from v2.llm import Message

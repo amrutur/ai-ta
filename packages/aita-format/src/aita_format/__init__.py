@@ -15,15 +15,15 @@ from __future__ import annotations
 
 from . import align, items, legacy, nbgrader, otter
 from .cells import trim_notebook
-from .items import CellSeg, is_stamped, release, segment, stamped_responses
+from .items import CellSeg, canonical_json, cell_sha, content_sha, is_stamped, release, segment, stamped_responses
 from .legacy import FormatError
-from .model import EPILOGUE, PREAMBLE, Assignment, Image, Outputs, Question, Response, RubricComponent
+from .model import EPILOGUE, PREAMBLE, RESULT_MIME, Assignment, Image, Outputs, Question, Response, RubricComponent
 
 __all__ = [
     "Assignment", "Image", "Outputs", "Question", "Response", "RubricComponent",
     "FormatError", "FORMATS", "detect_format", "read_assignment", "extract_responses",
     "trim_notebook", "items", "CellSeg", "segment", "release", "is_stamped", "stamped_responses",
-    "PREAMBLE", "EPILOGUE",
+    "PREAMBLE", "EPILOGUE", "RESULT_MIME", "content_sha", "cell_sha", "canonical_json",
 ]
 
 FORMATS = ("nbgrader", "otter", "legacy")

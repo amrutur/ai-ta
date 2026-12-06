@@ -181,3 +181,68 @@ def test_assignment_without_release_falls_back(client, fdb, store):
     r = client.get(f"/v2/courses/{CH}/assignments/{AID}/notebook", headers=bearer(STUD))
     assert r.status_code == 404 and "re-upload" in r.json()["detail"]
     assert client.get(WS, headers=bearer(STUD)).json()["order"] == []
+
+
+# ---------------------------------------------------------------------------
+# Structured results (instructor-defined device / simulation outputs)
+# ---------------------------------------------------------------------------
+
+STATE = {"pose": [[0.0, 1.5], [2.0, 3.0]], "battery_v": 3.71, "reached_goal": True}
+
+
+def test_manifest_hashes_match_the_released_cells(client):
+    from aita_format import cell_sha
+    nb = student_nb(client)
+    m = client.get(WS, headers=bearer(STUD)).json()
+    assert all(m["cells"][c["id"]]["sha256"] == cell_sha(c) for c in nb["cells"])
+
+
+def test_results_reach_the_tutor_and_change_the_hash(client, llm, fdb):
+    from aita_format import canonical_json, content_sha
+    nb = student_nb(client)
+    dof = answer_cell(nb, "dof")["id"]
+    sync(client, base_rev=0, cells=[cell(dof, "run()", "dof", cell_type="code", results=STATE)])
+    m = client.get(WS, headers=bearer(STUD)).json()
+    assert m["cells"][dof]["sha256"] == content_sha("run()", "", "", STATE) != content_sha("run()")
+    stored = next(v for p, v in fdb.docs.items() if "contents" in p)
+    assert stored["results_json"] == canonical_json(STATE)  # a string: Firestore has no nested arrays
+    tid = open_thread(client)
+    ask(client, tid, message="Did it work?")
+    tail = llm.stream_calls[0]["messages"][-1].plain_text()
+    assert "{The cell results are} " + canonical_json(STATE) in tail
+    snap = fdb.dump("threads", tid, "turns", "000001")["snapshot"]
+    assert snap["results_json"] == canonical_json(STATE)
+    # Same source, new device state: a new hash, so the client syncs it.
+    assert sync(client, base_rev=1, cells=[cell(dof, "run()", "dof", cell_type="code",
+                                                results={**STATE, "reached_goal": False})]).json() == {"rev": 2}
+
+
+def test_results_alone_count_as_an_answer(client, llm, fdb):
+    nb = student_nb(client)
+    dof = answer_cell(nb, "dof")["id"]
+    sync(client, base_rev=0, cells=[cell(dof, "YOUR ANSWER HERE", "dof", cell_type="code", results={"dof": 6})])
+    r = client.post(f"/v2/courses/{CH}/assignments/{AID}/submissions", headers=bearer(STUD),
+                    json={"from_workspace": True})
+    assert "dof" in r.json()["answered"]
+    ndjson(client.post(f"/v2/courses/{CH}/assignments/{AID}/grade", headers=bearer(PROF), json={}))
+    prompts = [c["messages"][-1].plain_text() for c in llm.generate_calls]
+    assert any('{The student\'s cell results are:} {"dof":6}' in p for p in prompts)
+
+
+def test_results_from_an_uploaded_notebook(client, fdb):
+    from aita_format import RESULT_MIME
+    nb = student_nb(client)
+    c = answer_cell(nb, "dof")
+    c.update(cell_type="code", source="count_dof()", execution_count=1)
+    c.setdefault("outputs", []).append({"output_type": "display_data", "metadata": {},
+                                        "data": {RESULT_MIME: {"dof": 6}}})
+    client.post(f"/v2/courses/{CH}/assignments/{AID}/submissions", headers=bearer(STUD), json={"notebook": nb})
+    sub = fdb.dump("courses", CH, "assignments", AID, "submissions", STUD)
+    assert sub["responses"]["dof"]["results_json"] == '{"dof":6}'
+
+
+def test_results_size_limit(client):
+    import platform_config
+    platform_config.use(platform_config.with_overrides({"storage": {"workspace_result_bytes": 100}}))
+    r = sync(client, base_rev=0, cells=[cell("x1", "a", results={"samples": list(range(100))})])
+    assert r.status_code == 413 and "results exceed" in r.json()["detail"]

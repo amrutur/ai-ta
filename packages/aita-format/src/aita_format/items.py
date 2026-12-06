@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from . import cells as C
 from . import legacy, nbgrader, otter
@@ -53,6 +55,33 @@ class CellSeg:
 
 def sha256(text: str) -> str:
     return hashlib.sha256((text or "").encode()).hexdigest()
+
+
+def canonical_json(results: dict[str, Any] | None) -> str:
+    """Sorted keys, compact separators, UTF-8: the form hashed and stored."""
+    if not results:
+        return ""
+    return json.dumps(results, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def content_sha(source: str, outputs_text: str = "", outputs_error: str = "",
+                results: dict[str, Any] | None = None) -> str:
+    """Hash of a cell's content, used by clients and the server to detect changes::
+
+        sha256(source "\\0" outputs_text "\\0" outputs_error ["\\0" canonical_json(results)])
+
+    The results part is present only when there are results.
+    """
+    parts = [source or "", outputs_text or "", outputs_error or ""]
+    if results:
+        parts.append(canonical_json(results))
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def cell_sha(cell: dict) -> str:
+    """:func:`content_sha` of a notebook cell."""
+    o = C.outputs(cell) if C.cell_type(cell) == "code" else None
+    return content_sha(C.source(cell), o.text if o else "", o.error if o else "", o.results if o else None)
 
 
 def cell_id_of(cell: dict, index: int) -> str:
@@ -89,7 +118,7 @@ def segment(nb, assignment: Assignment) -> list[CellSeg]:
             item = str(explicit["item_id"])
             role = explicit.get("role") if explicit.get("role") in ROLES else role
         last_item = item
-        out.append(CellSeg(i, cell_id_of(cell, i), item, role, sha256(C.source(cell)), C.cell_type(cell)))
+        out.append(CellSeg(i, cell_id_of(cell, i), item, role, cell_sha(cell), C.cell_type(cell)))
     # Positional ids must not collide with real ones.
     seen: set[str] = set()
     for s in out:
@@ -158,8 +187,7 @@ def release(nb, assignment: Assignment) -> tuple[dict, list[CellSeg]]:
             md["deletable"] = False
         cell["id"] = s.cell_id
         cells_out.append(cell)
-        segs_out.append(CellSeg(len(cells_out) - 1, s.cell_id, s.item_id, role,
-                                sha256(C.source(cell)), s.cell_type))
+        segs_out.append(CellSeg(len(cells_out) - 1, s.cell_id, s.item_id, role, cell_sha(cell), s.cell_type))
     # A question without any answer region (instructor left it out) still
     # needs a stamped place for the student to answer: add one after it.
     kinds = {q.id: q.kind for q in assignment.questions}
@@ -175,7 +203,7 @@ def release(nb, assignment: Assignment) -> tuple[dict, list[CellSeg]]:
         if ctype == "code":
             cell.update(outputs=[], execution_count=None)
         cells_out.insert(last + 1, cell)
-        segs_out.insert(last + 1, CellSeg(last + 1, cid, qid, "answer", sha256(src), ctype))
+        segs_out.insert(last + 1, CellSeg(last + 1, cid, qid, "answer", cell_sha(cell), ctype))
     for k, sg in enumerate(segs_out):
         sg.index = k
     out = {k: copy.deepcopy(v) for k, v in src_nb.items() if k != "cells"}
@@ -218,5 +246,5 @@ def stamped_responses(nb, assignment: Assignment) -> dict[str, Response]:
             for qid, ts in texts.items()}
 
 
-__all__ = ["CellSeg", "EPILOGUE", "PREAMBLE", "ROLES", "cell_id_of", "is_stamped", "items", "release",
-           "segment", "sha256", "stamp_of", "stamped_responses"]
+__all__ = ["CellSeg", "EPILOGUE", "PREAMBLE", "ROLES", "canonical_json", "cell_id_of", "cell_sha", "content_sha",
+           "is_stamped", "items", "release", "segment", "sha256", "stamp_of", "stamped_responses"]

@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from aita_format import Assignment, Question, extract_responses, trim_notebook
+from aita_format import Assignment, Question, canonical_json, extract_responses, trim_notebook
 
 from platform_config import get as cfg
 from v2.llm import Message, parse_json
@@ -66,6 +66,7 @@ class Snapshot:
     notebook_sha256: str = ""
     answer_sha256: str = ""
     found: bool = True               # False: the question was not located in the notebook
+    results: dict = field(default_factory=dict)  # instructor-defined structured outputs
 
     def to_doc(self) -> dict:
         return {
@@ -76,14 +77,19 @@ class Snapshot:
             "notebook_sha256": self.notebook_sha256,
             "answer_sha256": self.answer_sha256,
             "found": self.found,
+            "results_json": _cut(canonical_json(self.results), _t().snapshot_store_chars // 4),
         }
 
     @classmethod
     def from_doc(cls, d: dict | None) -> Snapshot | None:
         if not d:
             return None
+        try:
+            results = json.loads(d.get("results_json") or "{}")
+        except ValueError:  # cut when stored
+            results = {}
         return cls(d.get("answer_text", ""), d.get("outputs_text", ""), d.get("outputs_error", ""),
-                   None, d.get("notebook_sha256", ""), d.get("answer_sha256", ""), d.get("found", True))
+                   None, d.get("notebook_sha256", ""), d.get("answer_sha256", ""), d.get("found", True), results)
 
 
 def snapshot_from_notebook(nb: dict, assignment: Assignment, question_id: str) -> Snapshot:
@@ -101,7 +107,7 @@ def snapshot_from_notebook(nb: dict, assignment: Assignment, question_id: str) -
     return Snapshot(
         answer_text=resp.text, outputs_text=resp.outputs.text, outputs_error=resp.outputs.error,
         image={"mime_type": img.mime, "data": img.data} if img else None,
-        notebook_sha256=nb_sha, answer_sha256=_sha(resp.text),
+        notebook_sha256=nb_sha, answer_sha256=_sha(resp.text), results=resp.outputs.results,
     )
 
 
@@ -111,7 +117,7 @@ def snapshot_from_workspace(answers: dict[str, dict], question_id: str, rev: int
     if a is None:
         return Snapshot(notebook_sha256=f"ws:{rev}", found=False)
     return Snapshot(answer_text=a["text"], outputs_text=a["outputs_text"], outputs_error=a["outputs_error"],
-                    notebook_sha256=f"ws:{rev}", answer_sha256=_sha(a["text"]))
+                    notebook_sha256=f"ws:{rev}", answer_sha256=_sha(a["text"]), results=a.get("results") or {})
 
 
 def prior_answers(assignment: Assignment, question: Question | None,
@@ -216,6 +222,8 @@ def current_message(question: Question | None, snapshot: Snapshot | None, messag
             out = "\n".join(x for x in (snapshot.outputs_text, snapshot.outputs_error) if x)
             if out:
                 sec.append("{The code output is} " + _cut(out, _t().output_chars))
+            if snapshot.results:
+                sec.append("{The cell results are} " + _cut(canonical_json(snapshot.results), _t().output_chars))
     sec.append("{Student's comment is} " + message)
     parts: list[dict] = [{"text": "\n\n".join(sec)}]
     if snapshot is not None and snapshot.image:

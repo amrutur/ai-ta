@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 from typing import Any
 
-from .model import Image, Outputs
+from .model import RESULT_MIME, Image, Outputs
 
 Cell = dict[str, Any]
 Notebook = dict[str, Any]
@@ -38,8 +39,21 @@ def _text(v: Any) -> str:
     return "".join(v) if isinstance(v, list) else (v or "")
 
 
+def result_of(v: Any) -> dict[str, Any]:
+    """A RESULT_MIME output value as a dict (nbformat stores JSON types as
+    objects; some front ends store a JSON string). Non-objects are ignored."""
+    if isinstance(v, list) and all(isinstance(x, str) for x in v):
+        v = "".join(v)
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return {}
+    return dict(v) if isinstance(v, dict) else {}
+
+
 def outputs(cell: Cell) -> Outputs:
-    """Collect stream / result / error text and images from a code cell."""
+    """Collect stream / result / error text, images and structured results from a code cell."""
     out = Outputs()
     for o in cell.get("outputs", []) or []:
         ot = o.get("output_type")
@@ -50,6 +64,9 @@ def outputs(cell: Cell) -> Outputs:
             out.error += f"{o.get('ename', '')}: {o.get('evalue', '')}\n{tb}".strip() + "\n"
         elif ot in ("execute_result", "display_data"):
             data = o.get("data", {}) or {}
+            if RESULT_MIME in data:
+                out.results.update(result_of(data[RESULT_MIME]))
+                continue  # its text/plain is only a repr of the same object
             img = next((m for m in ("image/png", "image/jpeg") if m in data), None)
             if img:
                 out.images.append(Image(mime=img, data=_text(data[img]).strip()))
@@ -64,6 +81,7 @@ def merge_outputs(items: list[Outputs]) -> Outputs:
         merged.text += o.text
         merged.error += o.error
         merged.images.extend(o.images)
+        merged.results.update(o.results)
     return merged
 
 
@@ -92,6 +110,9 @@ def trim_notebook(nb: Notebook, max_text_chars: int = 20_000, max_image_bytes: i
                         data.pop(mime)
                     else:
                         budget_images -= 1
+                elif mime == RESULT_MIME:
+                    if len(json.dumps(data[mime], default=str)) > max_text_chars:
+                        data.pop(mime)  # truncated JSON is useless; drop it whole
                 elif mime == "text/plain":
                     if len(v) > max_text_chars:
                         data[mime] = v[:max_text_chars] + "\n... [output truncated] ..."

@@ -121,3 +121,58 @@ def test_question_without_answer_region_gets_one():
     assert [(s.item_id, s.role) for s in segs if s.role == "answer"] == [("1", "answer"), ("2", "answer")]
     student["cells"][-1]["source"] = "H = [[1, 0]]"
     assert F.extract_responses(student, a)["2"].text == "H = [[1, 0]]"
+
+
+# ---------------------------------------------------------------------------
+# Structured results (device / simulation state) and the shared content hash
+# ---------------------------------------------------------------------------
+
+def _result_out(value, text="Pose(...)"):
+    return {"output_type": "display_data", "metadata": {},
+            "data": {F.RESULT_MIME: value, "text/plain": text}}
+
+
+def test_result_outputs_are_parsed_and_merged():
+    c = code("robot.run()", outputs=[
+        {"output_type": "stream", "name": "stdout", "text": "moving\n"},
+        _result_out({"pose": [[0, 1], [2, 3]], "ok": True}),
+        _result_out(json.dumps({"ok": False, "err_m": 0.02})),   # JSON string form
+        _result_out([1, 2]),                                     # not an object: ignored
+    ])
+    o = F.cells.outputs(c)
+    assert o.text == "moving\n"  # the result's text/plain repr is not duplicated
+    assert o.results == {"pose": [[0, 1], [2, 3]], "ok": False, "err_m": 0.02}
+    merged = F.cells.merge_outputs([o, F.cells.outputs(code("x", outputs=[_result_out({"t": 3})]))])
+    assert merged.results["t"] == 3 and not merged.is_empty()
+
+
+def test_trim_keeps_small_results_and_drops_huge_ones():
+    small, big = _result_out({"a": 1}), _result_out({"blob": "x" * 50})
+    out = F.trim_notebook(nb(code("a", outputs=[small]), code("b", outputs=[big])), max_text_chars=30)
+    assert F.RESULT_MIME in out["cells"][0]["outputs"][0]["data"]
+    assert F.RESULT_MIME not in out["cells"][1]["outputs"][0]["data"]
+
+
+def test_content_sha():
+    assert F.content_sha("s", "o", "e") == F.items.sha256("s\0o\0e")  # unchanged without results
+    with_r = F.content_sha("s", "o", "e", {"b": 1, "a": [1.5]})
+    assert with_r == F.items.sha256('s\0o\0e\0{"a":[1.5],"b":1}') == F.content_sha("s", "o", "e", {"a": [1.5], "b": 1})
+    c = code("x = 1", outputs=[{"output_type": "stream", "name": "stdout", "text": "1\n"}, _result_out({"v": 1})])
+    assert F.cell_sha(c) == F.content_sha("x = 1", "1\n", "", {"v": 1})
+
+
+def test_release_cell_hashes_are_content_hashes():
+    src = _nbgrader_source()
+    out, segs = F.release(src, F.read_assignment(src))
+    for s, cell in zip(segs, out["cells"], strict=True):
+        assert s.sha256 == F.cell_sha(cell)
+
+
+def test_stamped_responses_carry_results():
+    src = _nbgrader_source()
+    a = F.read_assignment(src)
+    out, segs = F.release(src, a)
+    k = next(s.index for s in segs if s.item_id == "square" and s.role == "answer")
+    out["cells"][k]["source"] = "def square(x): return x * x\nsquare(3)"
+    out["cells"][k]["outputs"] = [_result_out({"value": 9})]
+    assert F.extract_responses(out, a)["square"].outputs.results == {"value": 9}

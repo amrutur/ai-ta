@@ -86,6 +86,7 @@ class Storage(_Section):
     workspace_max_cells: int = Field(gt=0)
     workspace_cell_chars: int = Field(gt=0)
     workspace_output_chars: int = Field(gt=0)
+    workspace_result_bytes: int = Field(gt=0, le=500_000)
 
 
 class Cache(_Section):

@@ -14,7 +14,7 @@ import hashlib
 import json
 import logging
 
-from aita_format import Assignment, extract_responses, trim_notebook
+from aita_format import Assignment, canonical_json, extract_responses, trim_notebook
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
@@ -76,7 +76,8 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
     else:
         try:
             nb = trim_notebook(body.notebook, max_text_chars=lim.submission_output_chars, max_image_bytes=0)
-            found = {qid: {"text": r.text, "outputs_text": r.outputs.text, "outputs_error": r.outputs.error}
+            found = {qid: {"text": r.text, "outputs_text": r.outputs.text, "outputs_error": r.outputs.error,
+                           "results": r.outputs.results}
                      for qid, r in extract_responses(nb, assignment).items()}
         except Exception as e:  # noqa: BLE001
             raise HTTPException(422, f"Could not read the notebook: {type(e).__name__}") from None
@@ -85,11 +86,13 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
     responses = {
         qid: {"text": _cut(r["text"], lim.submission_answer_chars),
               "outputs_text": _cut(r["outputs_text"], lim.submission_output_chars),
-              "outputs_error": _cut(r["outputs_error"], lim.submission_output_chars // 4)}
+              "outputs_error": _cut(r["outputs_error"], lim.submission_output_chars // 4),
+              "results_json": canonical_json(r.get("results"))}
         for qid, r in found.items()
     }
     answered = [q.id for q in assignment.questions
-                if q.id in found and (found[q.id]["text"].strip() or found[q.id]["outputs_text"].strip())]
+                if q.id in found and (found[q.id]["text"].strip() or found[q.id]["outputs_text"].strip()
+                                      or found[q.id].get("results"))]
     blank = [q.id for q in assignment.questions if q.id not in answered]
     prev = await store.get_submission(course_handle, assignment_id, principal.email) or {}
     sub = {

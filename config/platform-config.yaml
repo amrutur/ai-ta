@@ -68,6 +68,7 @@ storage:
   workspace_max_cells: 1000      # cells tracked per student workspace
   workspace_cell_chars: 100000   # source of one synced cell
   workspace_output_chars: 20000  # text outputs of one synced cell
+  workspace_result_bytes: 20000  # structured results of one cell (device/simulation state), canonical JSON
 
 cache:
   # In-process cache of rarely-changing reads; writes in the same process

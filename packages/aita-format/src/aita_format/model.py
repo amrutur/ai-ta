@@ -15,6 +15,12 @@ from typing import Any
 PREAMBLE = "_preamble"
 EPILOGUE = "_epilogue"
 
+# Output type for instructor-defined structured results (device state,
+# simulation metrics...). An instructor library displays a JSON object with
+# this MIME type, e.g. IPython.display.display({RESULT_MIME: {...}}, raw=True);
+# it reaches the platform as ``Outputs.results`` (ARCHITECTURE §15.2).
+RESULT_MIME = "application/vnd.aita.result+json"
+
 
 @dataclass
 class Image:
@@ -27,9 +33,10 @@ class Outputs:
     text: str = ""
     error: str = ""
     images: list[Image] = field(default_factory=list)
+    results: dict[str, Any] = field(default_factory=dict)  # RESULT_MIME outputs, merged in order
 
     def is_empty(self) -> bool:
-        return not (self.text or self.error or self.images)
+        return not (self.text or self.error or self.images or self.results)
 
     def to_v1(self) -> dict[str, Any]:
         """Shape expected by the v1 server (``output`` field of /assist)."""

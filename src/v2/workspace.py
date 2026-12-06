@@ -11,9 +11,14 @@ A workspace mirrors one student's notebook for one assignment:
     delivered  item ids served to the student (all items for a static assignment)
     path       item visits (content graph, §16; empty for static assignments)
 
-Content hash (clients compute the same to detect changes)::
+Content hash: ``aita_format.content_sha`` (clients compute the same to
+detect changes)::
 
-    sha256(source + "\\0" + outputs_text + "\\0" + outputs_error)
+    sha256(source "\\0" outputs_text "\\0" outputs_error ["\\0" canonical_json(results)])
+
+``results`` are instructor-defined structured outputs (device state,
+simulation metrics; ``aita_format.RESULT_MIME``). They are stored as
+canonical JSON (``results_json``) because Firestore cannot hold nested arrays.
 
 Unstamped cells (added by the student) belong to the item of the nearest
 stamped *answer* cell above them, exactly like ``aita_format.stamped_responses``.
@@ -22,17 +27,15 @@ stamped *answer* cell above them, exactly like ``aita_format.stamped_responses``
 from __future__ import annotations
 
 import hashlib
+import json
 
+from aita_format import canonical_json, content_sha
 from fastapi import HTTPException
 
 from platform_config import get as cfg
 from v2.store import Store, utcnow
 
 ANSWER_ROLES = ("answer",)
-
-
-def content_sha(source: str, outputs_text: str = "", outputs_error: str = "") -> str:
-    return hashlib.sha256("\0".join([source or "", outputs_text or "", outputs_error or ""]).encode()).hexdigest()
 
 
 def _cut(s: str, n: int) -> str:
@@ -76,12 +79,17 @@ async def apply_sync(store: Store, ch: str, aid: str, email: str, ws: dict, sync
         source = _cut(c.source, lim.workspace_cell_chars)
         out_t = _cut(c.outputs_text, lim.workspace_output_chars)
         out_e = _cut(c.outputs_error, lim.workspace_output_chars // 4)
-        sha = content_sha(source, out_t, out_e)
+        res_json = canonical_json(c.results)
+        if len(res_json.encode()) > lim.workspace_result_bytes:
+            raise HTTPException(413, f"Cell {c.cell_id}: results exceed {lim.workspace_result_bytes} bytes. "
+                                     "Report a summary and attach large data as a file.")
+        sha = content_sha(source, out_t, out_e, c.results)
         prev = cells.get(c.cell_id) or {}
         item = c.item_id if c.item_id is not None else prev.get("item_id")
         role = c.role if c.role is not None else (prev.get("role") or ("scratch" if item is None else "answer"))
         cells[c.cell_id] = {"item_id": item, "role": role, "sha256": sha, "origin": "student"}
-        contents[sha] = {"source": source, "cell_type": c.cell_type, "outputs_text": out_t, "outputs_error": out_e}
+        contents[sha] = {"source": source, "cell_type": c.cell_type, "outputs_text": out_t, "outputs_error": out_e,
+                         "results_json": res_json}
     for cid in sync.removed:
         cells.pop(cid, None)
 
@@ -107,8 +115,9 @@ async def apply_sync(store: Store, ch: str, aid: str, email: str, ws: dict, sync
 
 
 async def answers(store: Store, ch: str, aid: str, email: str, ws: dict) -> dict[str, dict]:
-    """``{item_id: {"text", "outputs_text", "outputs_error", "found"}}`` for answered items.
+    """``{item_id: {"text", "outputs_text", "outputs_error", "results", "found"}}`` for answered items.
 
+    ``results`` merges the item's cells' results in order (later keys win).
     An answer cell still at its released placeholder counts as blank.
     """
     current: str | None = None
@@ -128,17 +137,19 @@ async def answers(store: Store, ch: str, aid: str, email: str, ws: dict) -> dict
     shas = sorted({s for ss in groups.values() for s in ss})
     contents = await store.get_cell_contents(ch, aid, email, shas) if shas else {}
     blank_sources = set(ws.get("blank", {}).values())
-    out: dict[str, dict] = {item: {"text": "", "outputs_text": "", "outputs_error": "", "found": True}
-                            for item in found}
+    out: dict[str, dict] = {item: {"text": "", "outputs_text": "", "outputs_error": "", "results": {},
+                                   "found": True} for item in found}
     for item, ss in groups.items():
-        texts, o_t, o_e = [], [], []
+        texts, o_t, o_e, res = [], [], [], {}
         for s in ss:
             c = contents.get(s)
             if not c:
                 continue
             src = c.get("source", "")
-            if hashlib.sha256(src.encode()).hexdigest() in blank_sources and not c.get("outputs_text"):
+            r = _results(c)
+            if hashlib.sha256(src.encode()).hexdigest() in blank_sources and not c.get("outputs_text") and not r:
                 continue  # untouched placeholder
+            res.update(r)
             if src.strip():
                 texts.append(src)
             if c.get("outputs_text"):
@@ -146,5 +157,12 @@ async def answers(store: Store, ch: str, aid: str, email: str, ws: dict) -> dict
             if c.get("outputs_error"):
                 o_e.append(c["outputs_error"])
         out[item] = {"text": "\n".join(texts).strip("\n"), "outputs_text": "".join(o_t),
-                     "outputs_error": "\n".join(o_e), "found": True}
+                     "outputs_error": "\n".join(o_e), "results": res, "found": True}
     return out
+
+
+def _results(content: dict) -> dict:
+    try:
+        return json.loads(content.get("results_json") or "{}")
+    except ValueError:
+        return {}

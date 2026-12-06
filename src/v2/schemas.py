@@ -116,6 +116,9 @@ class WorkspaceCell(BaseModel):
     source: str = ""
     outputs_text: str = ""
     outputs_error: str = ""
+    results: dict[str, Any] | None = Field(
+        default=None, description="Instructor-defined structured outputs (aita_format.RESULT_MIME), "
+                                  "e.g. device state or simulation metrics")
 
 
 class WorkspaceSync(BaseModel):
