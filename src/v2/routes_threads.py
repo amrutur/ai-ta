@@ -22,6 +22,7 @@ client disconnects.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -31,7 +32,7 @@ from aita_format import Assignment
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
-from v2 import policy, tutor, usage
+from v2 import cache, policy, tutor, usage
 from v2.authz import (
     CourseAccess,
     Principal,
@@ -59,6 +60,10 @@ def thread_id_for(ch: str, aid: str, qid: str | None, email: str) -> str:
     """Deterministic, so 'open thread' is idempotent without a query."""
     raw = "\n".join([ch, aid, qid or "", email])
     return "t_" + hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
+def _aware(t: dt.datetime) -> dt.datetime:
+    return t if t.tzinfo else t.replace(tzinfo=dt.UTC)
 
 
 def _nd(obj: dict) -> str:
@@ -213,22 +218,24 @@ async def post_message(thread_id: str, body: TutorMessage,
                        store: Store = Depends(get_store),
                        llm: LLM = Depends(get_llm),
                        retriever: Retriever = Depends(get_retriever)):
+    # Reads: thread, then {course, assignment} in parallel (cached), then
+    # {membership, quota} in parallel (fresh). See ARCHITECTURE §15.6.
     thread = await store.get_thread(thread_id)
     if thread is None or thread["student"] != principal.email:
         raise HTTPException(404, "Thread not found.")
     ch, aid, qid = thread["course_handle"], thread["assignment_id"], thread.get("question_id")
-    course = await store.get_course(ch)
+    course, doc = await asyncio.gather(store.get_course_cached(ch), store.get_assignment_cached(ch, aid))
     if course is None:
         raise HTTPException(404, f"Course '{ch}' not found.")
-    access = await _access(store, principal, ch, course)
+    access, quota = await asyncio.gather(_access(store, principal, ch, course), usage.quota_status(store, course))
     staff = access.role in _STAFF
-    doc = await _assignment_for(store, ch, aid, staff)
-    assignment = Assignment.from_dict(doc["assignment"])
+    if doc is None or (not staff and doc.get("status") not in ("published", "closed")):
+        raise HTTPException(404, f"Assignment '{aid}' not found.")
+    assignment = cache.parsed_assignment(ch, aid, doc)
     question = assignment.question(qid) if qid else None
     if qid and question is None:
         raise HTTPException(409, "This question no longer exists in the assignment.")
 
-    quota = await usage.quota_status(store, course)
     if not staff:
         if course.get("isactive_tutor") is False:
             raise HTTPException(503, "The tutor is turned off for this course.")
@@ -247,18 +254,22 @@ async def post_message(thread_id: str, body: TutorMessage,
 
     _claim(thread_id)
     n = int(thread.get("turn_count") or 0) + 1
-    ctx = _TurnContext(store, llm, retriever, principal.email, course, ch, aid, thread_id, assignment,
+    ctx = _TurnContext(store, llm, retriever, principal.email, course, ch, aid, thread, assignment,
                        question, snapshot, new_snapshot, body, n, staff, quota)
     return StreamingResponse(ctx.run(), media_type="application/x-ndjson")
+
+
+RAG_REFRESH = dt.timedelta(hours=24)
 
 
 class _TurnContext:
     """State of one tutor turn; ``run`` is the NDJSON stream body."""
 
-    def __init__(self, store, llm, retriever, email, course, ch, aid, tid, assignment, question,
+    def __init__(self, store, llm, retriever, email, course, ch, aid, thread, assignment, question,
                  snapshot, new_snapshot, body, n, staff, quota):
         self.store, self.llm, self.retriever = store, llm, retriever
-        self.email, self.course, self.ch, self.aid, self.tid = email, course, ch, aid, tid
+        self.thread = thread
+        self.email, self.course, self.ch, self.aid, self.tid = email, course, ch, aid, thread["thread_id"]
         self.assignment, self.question = assignment, question
         self.snapshot, self.new_snapshot = snapshot, new_snapshot
         self.body, self.n, self.staff, self.quota = body, n, staff, quota
@@ -274,9 +285,8 @@ class _TurnContext:
             reply, model, use = "", None, None
             try:
                 turns, rag = await asyncio.gather(
-                    self.store.list_turns(self.tid),
-                    self.retriever(self.ch, " ".join(filter(None, [
-                        self.question.prompt if self.question else self.assignment.title, self.body.message]))),
+                    self.store.recent_turns(self.tid, tutor.MAX_HISTORY_TURNS),
+                    self._thread_rag(),
                 )
                 system, messages = tutor.build_tutor_request(
                     self.course, self.assignment, self.question, turns, self.snapshot, self.body.message, rag)
@@ -310,6 +320,20 @@ class _TurnContext:
                 pass  # client went away; the shielded task still finishes
         finally:
             _busy.pop(self.tid, None)
+
+    async def _thread_rag(self) -> str:
+        """Course material for this thread, retrieved once and refreshed daily.
+
+        Keyed on the question (not the message) so the prompt prefix stays
+        identical across turns and Gemini's implicit cache can reuse it.
+        """
+        at = self.thread.get("rag_at")
+        if at is not None and utcnow() - _aware(at) < RAG_REFRESH:
+            return self.thread.get("rag") or ""
+        rag = (await self.retriever(self.ch, tutor.rag_query(self.assignment, self.question)) or "")
+        rag = rag[:tutor.MAX_RAG_CHARS]
+        await self.store.update_thread(self.tid, {"rag": rag, "rag_at": utcnow()})
+        return rag
 
     async def _save_turns(self, reply: str, model: str | None, use: Usage | None) -> None:
         now = utcnow()

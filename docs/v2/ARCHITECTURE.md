@@ -10,7 +10,8 @@ Status: draft, 2026-12-05. Branch `v2`. Companion: [IMPLEMENTATION_PLAN.md](IMPL
 4. **LMS integration through LTI 1.3**, with Moodle first. The LMS owns course rosters, enrollment and the gradebook. AI-TA owns tutoring, rubrics and AI grading.
 5. **Resilience to model churn.** This is already done in `model_registry.py`: roles map to fallback chains.
 6. **Don't break v1.** Existing Colab notebooks and `/assist`, `/eval` and the other v1 endpoints keep working during the transition.
-7. **Ready for adaptivity.** Adaptive questions and content are not built in v2.0. But v2.0 records the data and keeps the extension points they need (§14), so they can be added without a redesign.
+7. **Lean per-turn traffic and rich media.** Clients send only what changed in the student's cells. Media (images, video, audio, LiDAR) is uploaded once into a content-addressed store, and instructor media is prepared at publish time (§15).
+8. **Ready for adaptivity.** Adaptive questions and content are not built in v2.0. But v2.0 records the data and keeps the extension points they need (§14), so they can be added without a redesign.
 
 Non-goals for v2.0: running student code server-side (autograding with hidden tests), and our own payment UI. v2.0 records usage so billing can follow.
 
@@ -304,11 +305,14 @@ Stream protocol (`application/x-ndjson`): `start {thread_id, turn}`, then `heart
 ## 11. Firestore collections (new in v2)
 
 ```
-platform/config                         model_registry, default_quota, flags
+platform/config                         model_registry, default_quota, media_limits (§15.4), flags
 users/{email}                           name, platform_roles[], created_at, last_login
 orgs/{org_id}                           name, status(pending|active|suspended), plan, quota, stripe_customer_id
 orgs/{org_id}/members/{email}           role(org_admin|instructor), status
-courses/{ch}                            (+ org_id, open_enrollment, lti_managed)
+courses/{ch}                            (+ org_id, open_enrollment, lti_managed, media_limits override set by the platform operator)
+courses/{ch}/workspaces/{aid}_{email}   cell manifest {cell_id: sha256}, rev, updated_at (§15.2)
+courses/{ch}/workspaces/{..}/cells/{sha256}   small cell text (larger content goes to blobs)
+blobs/{sha256}                          course, kind, mime, size, status (pending|ready|rejected), derivatives, created_by (§15.3)
 courses/{ch}/members/{email}            role, status, source, lti_sub
 courses/{ch}/assignments/{aid}          format, assignment (normalized JSON), source_notebook (gs://), lti_lineitem
 lti_registrations/{reg_id}              issuer, client_id, auth_login_url, auth_token_url, jwks_url, deployment_ids[], org_id
@@ -357,3 +361,99 @@ Goal: adapt hints, practice items and content to each student, based on their in
 Later phases add a **student model**: mastery per objective per student, updated from assessments and grades (e.g. Bayesian knowledge tracing or an Elo-style update). They also add the policy itself, instructor controls (on/off per assignment, limits, item approval), and analytics dashboards. Adaptive items are **practice only** by default; graded work stays the same for everyone unless the instructor opts in.
 
 Privacy: the interaction log is personal data. It needs a retention period per org (TTL), access limited to the student and the course staff, export/delete on request, and exclusion from model training by providers (the Vertex AI default).
+
+## 15. Workspace sync, media and caching
+
+### 15.1 Where the cost is
+
+In the Phase 4 protocol, a client sends the whole (trimmed) notebook with every tutor message; the server then extracts the one answer it needs. The prompt sent to the model is already small, because only the active question, its rubric, the student's answer and the thread history go in. The waste is upload bandwidth and per-turn parsing. Two other gaps:
+- Instructor images are discarded at upload, so the tutor never sees them.
+- The tutor cannot see the student's earlier parts (for example part (a) while helping with part (b)) without the client resending them.
+
+### 15.2 Incremental workspace sync
+
+The server keeps a **workspace** per (student, assignment):
+- a manifest `{cell_id: sha256}`;
+- a revision number;
+- cell contents, stored by hash: small text in Firestore, large outputs and media as blobs (§15.3).
+
+Clients send only cells that differ from the instructor's released notebook and from the last revision the server acknowledged:
+
+```json
+{"message": "...", "question_id": "q3b", "base_rev": 41,
+ "cells": [{"id": "c17", "sha256": "…", "source": "…", "outputs": [{"blob": "sha256:…", "mime": "image/png"}]}]}
+```
+
+- **Cell identity:** the nbformat 4.5 cell `id` where the environment keeps it (Colab keeps its own per-cell id in metadata); otherwise content hash plus position.
+- **Instructor cells are never uploaded:** at publish time the server records their ids and hashes.
+- **Mismatch:** on a `base_rev` mismatch the server answers `409 resync`, and the client sends the full manifest once.
+- **Question mapping:** at publish, the server also returns which cell ids belong to which question. Thin clients, such as the TypeScript JupyterLab extension, can then send just those cells without porting `aita_format`.
+- **Prior work:** because the server holds the workspace, the tutor prompt can include the student's earlier answers to related parts (truncated) at no client cost.
+
+The Phase 4 `notebook` field stays as a fallback for simple clients.
+
+### 15.3 Content-addressed blob store
+
+- **Storage:** Cloud Storage, at `gs://{bucket}/{org}/{course}/blobs/{sha256}`. Metadata lives in `blobs/{sha256}`.
+- **Upload flow:**
+  1. The client hashes each file and calls `POST /v2/courses/{ch}/blobs:check {hashes}`.
+  2. For any hash the server lacks, it returns a short-lived signed upload URL, after checking type and size against the course's media limits (§15.4).
+  3. The client uploads directly to Cloud Storage, which avoids Cloud Run's 32 MiB request limit. Re-uploading identical content costs nothing.
+- **References:** notebooks and workspace cells refer to `sha256:…`, never inline bytes.
+- **Model input:** blobs go to the model as `gs://` file references (Vertex reads them directly), so their bytes do not pass through the API server on each turn.
+- **Processing on upload:** a Cloud Run job or queue worker turns each upload into a model-ready form, cached by source hash. The blob is marked `ready` when done.
+  - Images: resized copies.
+  - Video: clipped and frame-sampled, sent with low media resolution, because video costs hundreds of tokens per second at default settings.
+  - Audio: duration-capped.
+  - LiDAR: see below.
+- **LiDAR:**
+  - **Canonical storage format:** binary little-endian **PLY**. It has arbitrary per-point properties (`x y z` float32, plus optional `intensity`, `ring`, `t`, `red green blue`), simple dependency-free readers and writers, and wide tool support (Open3D, CloudCompare, PCL).
+  - **Adapters:** converters from **PCD** (ascii, binary, binary_compressed) and **LAS/LAZ** convert on upload. LAS scale, offset and CRS go into blob metadata, so the georeference is kept. The original is retained alongside.
+  - **Model view:** the model cannot read point clouds, so the processor renders a top-down (BEV) image, a front view and a range image, plus a text summary: point count, bounds, density, intensity statistics.
+- **Instructor media:** at publish, images and attachments in the instructor notebook become blobs attached to their questions. They are part of the stable prompt prefix (§15.5). Student turns carry only student cells.
+- **Privacy:** signed URLs expire in minutes, and blob access is scoped to the course. A Cloud Storage lifecycle rule enforces a retention period per org (student video may show faces). Stored bytes count toward the org's quota.
+
+### 15.4 Media limits (platform configuration)
+
+The platform operator sets the defaults in `platform/config.media_limits`, and can override them per course in `courses/{ch}.media_limits`. Instructors cannot raise their own limits. Defaults:
+
+| Kind | Accepted types | Max size | Other limits |
+|---|---|---|---|
+| image | png, jpeg, webp, gif | 10 MB | resized to ≤ 2048 px for the model |
+| video | mp4, webm, mov | 100 MB | ≤ 120 s; sampled at 1 fps for the model |
+| audio | wav, mp3, m4a, ogg, flac | 25 MB | ≤ 10 min |
+| lidar | ply (canonical), pcd, las, laz | 50 MB | ≤ 2 M points; rendered views for the model |
+| per message | — | — | ≤ 4 attachments |
+| per course | — | 5 GB stored | — |
+
+### 15.5 Prompt layout for model-side caching
+
+Gemini discounts repeated prompt prefixes automatically (implicit caching). The tutor prompt is therefore ordered from most to least stable:
+1. **System instruction:** the course prompt and v2 rules, then the per-thread **question block**: context, question, rubric, rubric output, instructor media, and course material. Course material is retrieved once per thread, keyed on the question, and refreshed daily.
+2. The thread **history**.
+3. The **volatile tail:** the student's current answer, code output, attachments and message.
+
+Cached tokens are recorded in the usage ledger (`cached_tokens`).
+
+**Measured on Vertex (global endpoint, 2026-12-06):**
+- **Implicit caching is opportunistic.**
+  - Unary calls on gemini-3.5-flash and 3.5-flash-lite sometimes reported 4k–12k cached tokens for a shared 10–16k-token prefix, in blocks of about 4k. Repeating the same experiment minutes later gave no hits.
+  - gemini-3-flash-preview never reported hits.
+  - **Streaming calls never reported cached tokens.**
+  - Prefixes of 6–7k tokens with a varying tail never hit.
+- **Consequence:** the stable layout above is necessary but does not guarantee savings for streamed tutor turns.
+
+**Explicit caching (step 5):**
+- The question block is identical for every student on the same question: course material is retrieved by question, not by message.
+- One explicit Vertex context cache per (course prompt, assignment version, question) can therefore serve the whole class, with a TTL that covers a lab session. Creation is skipped below the minimum cacheable size.
+- **Cost:** cache storage is billed per hour, so the cache is created when a question gets traffic and allowed to expire.
+- This also covers large instructor media (a long PDF, a video). To share the block across students, the retrieved material moves from the thread to a per-question record.
+
+### 15.6 Server-side request costs
+
+Per message, the server does:
+- one thread read;
+- a parallel batch of: course, assignment, membership and quota reads;
+- a bounded read of the last 20 turns (not the whole thread).
+
+Course, org and platform settings and the parsed assignment are cached in process for 30–60 seconds (keyed by assignment version), and invalidated by writes in the same process. Membership and quota counters are always read fresh, so removals and budgets take effect immediately.

@@ -124,3 +124,11 @@ def llm(app):
 def ndjson(resp) -> list[dict]:
     import json
     return [json.loads(line) for line in resp.text.splitlines() if line.strip()]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache():
+    from v2 import cache
+    cache.clear()
+    yield
+    cache.clear()

@@ -10,6 +10,9 @@ Quota source: ``orgs/{org}.quota.monthly_tokens``, else
 created by v1 have no org; they are accounted under ``_unassigned`` and use
 the platform default.
 
+The limit comes from cached settings (up to 60 s stale on other
+instances); the usage counter is always read fresh.
+
 At 100% students are refused with HTTP 402; course staff keep service so
 they can still prepare and grade. From 80% staff see a notice.
 """
@@ -76,10 +79,10 @@ async def quota_status(store: Store, course: dict) -> QuotaStatus:
     key = org_key(course)
     limit = None
     if key != UNASSIGNED_ORG:
-        org = await store.get_org(key)
+        org = await store.get_org_cached(key)
         limit = _limit((org or {}).get("quota"))
     if limit is None:
-        limit = _limit((await store.get_platform_config()).get("default_quota"))
+        limit = _limit((await store.get_platform_config_cached()).get("default_quota"))
     if limit is None:
         return QuotaStatus(None, 0)
     month = await store.get_usage_month(key, month_key()) or {}

@@ -3,7 +3,7 @@
 import asyncio
 
 from tests.v2.conftest import ADMIN, bearer
-from v2 import usage
+from v2 import cache, usage
 from v2.llm import Usage
 
 OA = "head@iisc.ac.in"
@@ -19,9 +19,11 @@ def test_quota_sources(store, fdb):
     fdb.seed("orgs/iisc", {"name": "IISc", "status": "active"})
     assert asyncio.run(usage.quota_status(store, course)).limit is None
     fdb.seed("platform/config", {"default_quota": {"monthly_tokens": 1000}})
+    cache.clear()  # direct database writes bypass the store's invalidation
     assert asyncio.run(usage.quota_status(store, course)).limit == 1000
     assert asyncio.run(usage.quota_status(store, {})).limit == 1000  # v1 course, no org
     fdb.docs[("orgs", "iisc")]["quota"] = {"monthly_tokens": 200}
+    cache.clear()
     record(store, course, 150)
     q = asyncio.run(usage.quota_status(store, course))
     assert (q.limit, q.used, q.exhausted, q.warning) == (200, 150, False, False)
@@ -61,3 +63,15 @@ def test_quota_validation(client):
     client.post("/v2/orgs", json={"org_id": "iisc", "name": "IISc"}, headers=bearer(ADMIN))
     r = client.patch("/v2/platform/orgs/iisc", json={"quota": {"monthly_tokens": -5}}, headers=bearer(ADMIN))
     assert r.status_code == 422
+
+
+def test_settings_are_cached_but_counters_are_not(store, fdb):
+    fdb.seed("orgs/iisc", {"name": "IISc", "status": "active", "quota": {"monthly_tokens": 500}})
+    course = {"org_id": "iisc"}
+    asyncio.run(usage.quota_status(store, course))
+    fdb.docs[("orgs", "iisc")]["quota"] = {"monthly_tokens": 1}  # written elsewhere
+    record(store, course, 40)
+    q = asyncio.run(usage.quota_status(store, course))
+    assert (q.limit, q.used) == (500, 40)  # limit from cache, usage fresh
+    asyncio.run(store.update_org("iisc", {"quota": {"monthly_tokens": 2}}))  # same-process write invalidates
+    assert asyncio.run(usage.quota_status(store, course)).limit == 2

@@ -2,7 +2,8 @@
 
 Supports what src/v2/store.py uses: collection/document refs (nested),
 get / set (merge=True deep-merges maps, or merge=[fields]) / update / delete,
-``add`` (auto id), ``Increment`` transforms, collection stream, and
+``add`` (auto id), ``Increment`` transforms, collection stream with
+``order_by`` / ``limit``, a ``reads`` counter for cost assertions, and
 ``where(filter=FieldFilter(...))`` with == / in / array_contains.
 Values are deep-copied on write and read, like a real database.
 """
@@ -64,6 +65,7 @@ class Snapshot:
 class FakeFirestore:
     def __init__(self):
         self.docs: dict[tuple[str, ...], dict] = {}
+        self.reads = 0          # document gets + query streams, for cost assertions
 
     def collection(self, name: str) -> CollectionRef:
         return CollectionRef(self, (name,))
@@ -77,18 +79,25 @@ class FakeFirestore:
 
 
 class CollectionRef:
-    def __init__(self, db: FakeFirestore, path: tuple[str, ...], filters=(), limit_n=None):
-        self.db, self.path, self.filters, self.limit_n = db, path, tuple(filters), limit_n
+    def __init__(self, db: FakeFirestore, path: tuple[str, ...], filters=(), limit_n=None, order=None):
+        self.db, self.path, self.filters, self.limit_n, self.order = db, path, tuple(filters), limit_n, order
+
+    def _with(self, **kw) -> CollectionRef:
+        args = {"filters": self.filters, "limit_n": self.limit_n, "order": self.order, **kw}
+        return CollectionRef(self.db, self.path, **args)
 
     def document(self, doc_id: str) -> DocumentRef:
         return DocumentRef(self.db, self.path + (doc_id,))
 
     def where(self, field_path=None, op_string=None, value=None, *, filter=None):
         f = filter or FieldFilter(field_path, op_string, value)
-        return CollectionRef(self.db, self.path, self.filters + (f,), self.limit_n)
+        return self._with(filters=self.filters + (f,))
 
     def limit(self, n: int):
-        return CollectionRef(self.db, self.path, self.filters, n)
+        return self._with(limit_n=n)
+
+    def order_by(self, field_path: str, direction: str = "ASCENDING"):
+        return self._with(order=(field_path, direction))
 
     async def add(self, data: dict):
         ref = self.document(f"auto{next(_auto_ids):08d}")
@@ -109,15 +118,15 @@ class CollectionRef:
         raise NotImplementedError(f.op_string)
 
     async def stream(self):
-        n = 0
-        for path in sorted(self.db.docs):
-            if len(path) == len(self.path) + 1 and path[:-1] == self.path:
-                data = self.db.docs[path]
-                if all(self._match(data, f) for f in self.filters):
-                    yield Snapshot(DocumentRef(self.db, path), copy.deepcopy(data))
-                    n += 1
-                    if self.limit_n is not None and n >= self.limit_n:
-                        return
+        self.db.reads += 1
+        rows = [(p, d) for p, d in sorted(self.db.docs.items())
+                if len(p) == len(self.path) + 1 and p[:-1] == self.path
+                and all(self._match(d, f) for f in self.filters)]
+        if self.order:
+            field, direction = self.order
+            rows.sort(key=lambda r: r[1].get(field), reverse=direction == "DESCENDING")
+        for path, data in rows[:self.limit_n] if self.limit_n is not None else rows:
+            yield Snapshot(DocumentRef(self.db, path), copy.deepcopy(data))
 
 
 class DocumentRef:
@@ -129,6 +138,7 @@ class DocumentRef:
         return CollectionRef(self.db, self.path + (name,))
 
     async def get(self) -> Snapshot:
+        self.db.reads += 1
         return Snapshot(self, copy.deepcopy(self.db.docs.get(self.path)))
 
     async def set(self, data: dict, merge=False) -> None:

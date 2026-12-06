@@ -129,16 +129,64 @@ def test_prompt_contents(client, llm):
     call = llm.stream_calls[0]
     assert call["role"] == "tutor"
     assert "Robotics" in call["system"] and "kinematics" in call["system"] and tutor.TUTOR_RULES in call["system"]
-    (msg,) = call["messages"]
-    text = msg.plain_text()
-    for expected in ["{Relevant course material:} " + RAG_TEXT,
-                     "{The question is} (Question dof, 2 points) How many degrees of freedom",
-                     "{Student's answer is} Three, I think.",
+    # Stable part (system instruction): question, rubric, course material.
+    for expected in ["{The question is} (Question dof, 2 points) How many degrees of freedom",
                      "{The rubric is} (100%): " + RUBRIC_DOF,
-                     "{Student's comment is} Why not three?"]:
-        assert expected in text, expected
-    assert RUBRIC_JAC not in text  # only this question's rubric
-    assert llm.rag_calls and llm.rag_calls[0][0] == CH
+                     "{Relevant course material:} " + RAG_TEXT]:
+        assert expected in call["system"], expected
+    # Volatile tail: only the student's answer and message.
+    (msg,) = call["messages"]
+    assert msg.plain_text() == "{Student's answer is} Three, I think.\n\n{Student's comment is} Why not three?"
+    assert RUBRIC_JAC not in call["system"]  # only this question's rubric
+    # Retrieval is keyed on the question, not the message.
+    assert llm.rag_calls == [(CH, "How many degrees of freedom does a rigid body in 3D have?")]
+
+
+def test_prompt_prefix_is_stable_across_turns(client, llm, fdb):
+    tid = open_thread(client)
+    ask(client, tid, message="One", notebook_json=notebook(dof_answer="Three."))
+    ask(client, tid, message="Two", notebook_json=notebook(dof_answer="Six."))
+    ask(client, tid, message="Three")
+    systems = {c["system"] for c in llm.stream_calls}
+    assert len(systems) == 1  # identical prefix -> implicit caching applies
+    assert len(llm.rag_calls) == 1  # course material retrieved once per thread
+    msgs = llm.stream_calls[2]["messages"]
+    assert [m.role for m in msgs] == ["user", "model", "user", "model", "user"]
+    assert "Six." in msgs[-1].plain_text()
+
+
+def test_course_material_refreshed_after_a_day(client, llm, fdb):
+    import datetime as dt
+    tid = open_thread(client)
+    ask(client, tid)
+    fdb.docs[("threads", tid)]["rag_at"] -= dt.timedelta(hours=25)
+    ask(client, tid)
+    assert len(llm.rag_calls) == 2
+
+
+def test_reads_per_message_are_bounded(client, llm, fdb):
+    tid = open_thread(client)
+    for i in range(12):  # 24 turns stored
+        ask(client, tid, message=f"m{i}")
+    fdb.reads = 0
+    ask(client, tid, message="last")
+    history = llm.stream_calls[-1]["messages"][:-1]
+    assert len(history) == 20  # MAX_HISTORY_TURNS, newest kept
+    assert history[0].plain_text() == "m2"
+    # Course and assignment came from the in-process cache; the turn history
+    # is one bounded query. Thread, membership, quota counter, turns, writes'
+    # reads etc. stay well under the 24 stored turns.
+    assert fdb.reads <= 6, fdb.reads
+
+
+def test_assignment_update_invalidates_cache(client, llm):
+    tid = open_thread(client)
+    ask(client, tid)
+    r = client.post(f"/v2/courses/{CH}/assignments", headers=bearer(PROF),
+                    json={"assignment_id": AID, "notebook": notebook(dof_answer="Six (updated)."), "publish": True})
+    assert r.status_code == 201
+    ask(client, tid)
+    assert "Six (updated)." in llm.stream_calls[-1]["system"]
 
 
 def test_rubric_comes_from_stored_assignment_not_student_notebook(client, llm):
@@ -146,8 +194,8 @@ def test_rubric_comes_from_stored_assignment_not_student_notebook(client, llm):
     tampered = notebook(dof_answer="Three.")
     tampered["cells"][2]["metadata"]["nbgrader"]["points"] = 100
     ask(client, tid, notebook_json=tampered)
-    text = llm.stream_calls[0]["messages"][-1].plain_text()
-    assert "2 points" in text and "{The rubric is} (100%): " + RUBRIC_DOF in text
+    system = llm.stream_calls[0]["system"]
+    assert "2 points" in system and "{The rubric is} (100%): " + RUBRIC_DOF in system
 
 
 def test_rubric_never_reaches_the_student(client, llm, fdb):
@@ -188,9 +236,10 @@ def test_missing_question_cell_is_reported_to_model(client, llm):
 def test_general_thread_has_overview_and_no_rubric(client, llm):
     tid = open_thread(client, qid=None)
     ask(client, tid, message="Where do I start?")
-    text = llm.stream_calls[0]["messages"][-1].plain_text()
-    assert "Question dof (2 points)" in text and "Question jac (3 points)" in text
-    assert RUBRIC_DOF not in text and "{The rubric is}" not in text
+    block = llm.stream_calls[0]["system"].split(tutor.TUTOR_RULES, 1)[1]  # after the course prompt
+    assert "Question dof (2 points)" in block and "Question jac (3 points)" in block
+    assert RUBRIC_DOF not in block and "{The rubric is}" not in block
+    assert llm.stream_calls[0]["messages"][-1].plain_text() == "{Student's comment is} Where do I start?"
 
 
 def test_image_output_is_sent_as_inline_part(client, llm):

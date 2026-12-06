@@ -15,6 +15,8 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
+from v2 import cache
+
 try:  # real client in production; tests use the fake's own FieldFilter / Increment
     from google.cloud.firestore_v1.base_query import FieldFilter
     from google.cloud.firestore_v1.transforms import Increment
@@ -52,10 +54,20 @@ class Store:
     def _where(self, coll, field: str, op: str, value: Any):
         return coll.where(filter=self._ff(field, op, value))
 
+    async def _cached(self, kind: str, key: tuple, loader):
+        hit = cache.get(self.db, kind, *key)
+        if hit is cache.MISSING:
+            hit = await loader()
+            cache.put(self.db, kind, *key, hit)
+        return hit
+
     # -- platform config -----------------------------------------------------
 
     async def get_platform_config(self) -> dict:
         return await self._get(self.db.collection("platform").document("config")) or {}
+
+    async def get_platform_config_cached(self) -> dict:
+        return dict(await self._cached("platform", (), self.get_platform_config))
 
     # -- users ---------------------------------------------------------------
 
@@ -92,10 +104,16 @@ class Store:
         data = {"org_id": org_id, "name": name, "status": status, "created_by": norm_email(created_by),
                 "created_at": utcnow(), "plan": "default", "quota": None}
         await self._org(org_id).set(data)
+        cache.invalidate(self.db, "org", org_id)
         return data
 
     async def update_org(self, org_id: str, fields: dict) -> None:
         await self._org(org_id).set(fields, merge=list(fields))
+        cache.invalidate(self.db, "org", org_id)
+
+    async def get_org_cached(self, org_id: str) -> dict | None:
+        org = await self._cached("org", (org_id,), lambda: self.get_org(org_id))
+        return dict(org) if org is not None else None
 
     async def list_orgs(self) -> list[dict]:
         return [s.to_dict() async for s in self.db.collection("orgs").stream()]
@@ -119,11 +137,17 @@ class Store:
             return None
         return await self._get(self._course(ch))
 
+    async def get_course_cached(self, ch: str) -> dict | None:
+        course = await self._cached("course", (ch,), lambda: self.get_course(ch))
+        return dict(course) if course is not None else None
+
     async def create_course(self, ch: str, data: dict) -> None:
         await self._course(ch).set(data)
+        cache.invalidate(self.db, "course", ch)
 
     async def update_course(self, ch: str, fields: dict) -> None:
         await self._course(ch).set(fields, merge=list(fields))
+        cache.invalidate(self.db, "course", ch)
 
     # -- assignments (v2) ------------------------------------------------------
 
@@ -133,11 +157,17 @@ class Store:
     async def get_assignment(self, ch: str, aid: str) -> dict | None:
         return await self._get(self._assignment(ch, aid))
 
+    async def get_assignment_cached(self, ch: str, aid: str) -> dict | None:
+        """Cached assignment document. Treat as read-only: it is shared."""
+        return await self._cached("assignment", (ch, aid), lambda: self.get_assignment(ch, aid))
+
     async def put_assignment(self, ch: str, aid: str, data: dict) -> None:
         await self._assignment(ch, aid).set(data)
+        cache.invalidate(self.db, "assignment", ch, aid)
 
     async def update_assignment(self, ch: str, aid: str, fields: dict) -> None:
         await self._assignment(ch, aid).set(fields, merge=list(fields))
+        cache.invalidate(self.db, "assignment", ch, aid)
 
     async def list_assignments(self, ch: str) -> list[dict]:
         return [s.to_dict() async for s in self._course(ch).collection("assignments").stream()]
@@ -241,6 +271,11 @@ class Store:
     async def list_turns(self, tid: str) -> list[dict]:
         turns = [s.to_dict() async for s in self._thread(tid).collection("turns").stream()]
         return sorted(turns, key=lambda t: t.get("n", 0))
+
+    async def recent_turns(self, tid: str, n: int) -> list[dict]:
+        """The last *n* turns, oldest first: one bounded query, not the whole thread."""
+        q = self._thread(tid).collection("turns").order_by("n", direction="DESCENDING").limit(n)
+        return sorted([s.to_dict() async for s in q.stream()], key=lambda t: t.get("n", 0))
 
     # -- interaction log (ARCHITECTURE §14) --------------------------------------
 

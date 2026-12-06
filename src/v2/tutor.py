@@ -4,14 +4,19 @@ Pure functions over plain data, so they are unit-testable without a server.
 The route in ``routes_threads`` wires them to storage, the LLM and the
 NDJSON stream (ARCHITECTURE §9.2).
 
-Prompt contract
+Prompt contract (ordered most to least stable, so Gemini's implicit prefix
+caching applies across the turns of a thread — ARCHITECTURE §15.5)
   * System instruction: the course's student prompt (per-course override or
-    the default from ``agent.py``) plus :data:`TUTOR_RULES`.
+    the default from ``agent.py``) plus :data:`TUTOR_RULES`, then the
+    thread's *question block*: context, question, rubric, rubric output and
+    course material retrieved once per thread. Identical on every turn.
   * History: the thread's previous turns, as alternating user/model
     messages (the student's typed messages only; snapshots change).
-  * Current user message: delimited sections, using the markers the student
-    prompt documents. The rubric always comes from the instructor's stored
-    assignment, never from the student notebook.
+  * Volatile tail: the student's current answer, code output, image and
+    message.
+  Sections use the markers the student prompt documents. The rubric always
+  comes from the instructor's stored assignment, never from the student
+  notebook.
 """
 
 from __future__ import annotations
@@ -142,25 +147,22 @@ def history_messages(turns: list[dict]) -> list[Message]:
     return out
 
 
-def current_message(assignment: Assignment, question: Question | None, snapshot: Snapshot | None,
-                    message: str, rag: str = "") -> Message:
+def rag_query(assignment: Assignment, question: Question | None) -> str:
+    """Per-thread retrieval query: the question itself, not the student's message,
+    so the retrieved material (and the prompt prefix) is stable across turns."""
+    if question is not None:
+        return " ".join(filter(None, [question.context[:2000], question.prompt]))
+    return " ".join([assignment.title, assignment.preamble[:2000], *(q.prompt[:300] for q in assignment.questions)])
+
+
+def question_block(assignment: Assignment, question: Question | None, rag: str = "") -> str:
+    """The stable, per-thread part of the prompt (goes in the system instruction)."""
     sec: list[str] = []
-    if rag:
-        sec.append("{Relevant course material:} " + _cut(rag, MAX_RAG_CHARS))
     if question is not None:
         if question.context:
             sec.append("{The question's context is} " + _cut(question.context, MAX_ANSWER_CHARS))
         sec.append(f"{{The question is}} (Question {question.id}, {question.points:g} points) "
                    + _cut(question.prompt, MAX_ANSWER_CHARS))
-        if snapshot is None:
-            sec.append("{Student's answer is} (not provided with this message)")
-        elif not snapshot.found:
-            sec.append("{Student's answer is} (the answer cell for this question was not found in the notebook)")
-        else:
-            sec.append("{Student's answer is} " + (_cut(snapshot.answer_text, MAX_ANSWER_CHARS) or "(blank)"))
-            out = "\n".join(x for x in (snapshot.outputs_text, snapshot.outputs_error) if x)
-            if out:
-                sec.append("{The code output is} " + _cut(out, MAX_OUTPUT_CHARS))
         rub = rubric_text(question)
         if rub:
             sec.append("{The rubric is} " + _cut(rub, MAX_RUBRIC_CHARS))
@@ -171,6 +173,24 @@ def current_message(assignment: Assignment, question: Question | None, snapshot:
         overview = (assignment.title + "\n" if assignment.title else "") \
             + (_cut(assignment.preamble, 10_000) + "\n" if assignment.preamble else "") + "\n".join(lines)
         sec.append("{The assignment is} " + overview)
+    if rag:
+        sec.append("{Relevant course material:} " + _cut(rag, MAX_RAG_CHARS))
+    return "\n\n".join(sec)
+
+
+def current_message(question: Question | None, snapshot: Snapshot | None, message: str) -> Message:
+    """The volatile tail: the student's answer as of now, and their message."""
+    sec: list[str] = []
+    if question is not None:
+        if snapshot is None:
+            sec.append("{Student's answer is} (not provided with this message)")
+        elif not snapshot.found:
+            sec.append("{Student's answer is} (the answer cell for this question was not found in the notebook)")
+        else:
+            sec.append("{Student's answer is} " + (_cut(snapshot.answer_text, MAX_ANSWER_CHARS) or "(blank)"))
+            out = "\n".join(x for x in (snapshot.outputs_text, snapshot.outputs_error) if x)
+            if out:
+                sec.append("{The code output is} " + _cut(out, MAX_OUTPUT_CHARS))
     sec.append("{Student's comment is} " + message)
     parts: list[dict] = [{"text": "\n\n".join(sec)}]
     if snapshot is not None and snapshot.image:
@@ -181,9 +201,10 @@ def current_message(assignment: Assignment, question: Question | None, snapshot:
 def build_tutor_request(course: dict, assignment: Assignment, question: Question | None,
                         turns: list[dict], snapshot: Snapshot | None, message: str,
                         rag: str = "") -> tuple[str, list[Message]]:
+    system = system_prompt(course) + "\n\n" + question_block(assignment, question, rag)
     msgs = history_messages(turns)
-    msgs.append(current_message(assignment, question, snapshot, message, rag))
-    return system_prompt(course), msgs
+    msgs.append(current_message(question, snapshot, message))
+    return system, msgs
 
 
 # ---------------------------------------------------------------------------
