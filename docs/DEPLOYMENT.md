@@ -513,12 +513,29 @@ For the LTI test against staging, see docs/v2/MOODLE_DEV.md, "Against the stagin
 
 ### Redeploying staging
 
-Build a new tag and deploy only the image. Do not pass env flags, so the environment is kept:
+Redeploy when code on `v2` changes. A docs-only change needs no redeploy. Run these from the repo, with the variables from step 1 set:
 
 ```bash
+git checkout v2 && git pull
+git status            # must be clean: the build uploads your working tree, not the commit
 TAG=$(git rev-parse --short HEAD)
 gcloud builds submit --tag $IMAGE:$TAG --project=$PROJECT_ID
 gcloud run deploy $SERVICE --image $IMAGE:$TAG --region $REGION --project=$PROJECT_ID
 ```
 
-To change one variable, use `--update-env-vars KEY=VALUE`. To stop paying for staging, the service scales to zero, so leaving it costs only storage. Delete it with `gcloud run services delete $SERVICE --region $REGION`.
+Do not pass `--env-vars-file` or `--set-env-vars` on a redeploy. Without them Cloud Run keeps the current environment; with them it replaces it, which is how production once lost its variables. To change one variable, add `--update-env-vars KEY=VALUE`.
+
+Check the new revision:
+
+```bash
+gcloud run services logs read $SERVICE --region $REGION --limit 30   # no startup errors
+curl -s $STAGING_URL/v2/lti/jwks                                     # responds, with one key
+```
+
+To go back to an earlier build, deploy its tag. `gcloud artifacts docker tags list $IMAGE` lists the tags:
+
+```bash
+gcloud run deploy $SERVICE --image $IMAGE:<old-tag> --region $REGION --project=$PROJECT_ID
+```
+
+The service scales to zero, so leaving staging up costs only storage. To remove it: `gcloud run services delete $SERVICE --region $REGION`.
