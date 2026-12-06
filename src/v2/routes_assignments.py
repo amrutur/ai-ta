@@ -15,6 +15,7 @@ import json
 from aita_format import Assignment, FormatError, read_assignment, trim_notebook
 from fastapi import APIRouter, Depends, HTTPException
 
+from platform_config import get as cfg
 from v2 import bridge
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.schemas import AssignmentUpdate, AssignmentUpload
@@ -22,8 +23,6 @@ from v2.store import Store, utcnow
 
 router = APIRouter(prefix="/courses/{course_handle}/assignments", tags=["v2 assignments"])
 
-# Firestore documents are limited to 1 MiB; keep headroom for metadata.
-MAX_ASSIGNMENT_BYTES = 900_000
 _STAFF = ("ta", "instructor")
 
 
@@ -73,7 +72,8 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
         raise HTTPException(422, f"Could not read the notebook: {type(e).__name__}: {e}") from None
 
     a_dict = assignment.to_dict()
-    if len(json.dumps(a_dict, default=str).encode()) > MAX_ASSIGNMENT_BYTES:
+    # Firestore documents are limited to 1 MiB (storage.max_assignment_bytes keeps headroom).
+    if len(json.dumps(a_dict, default=str).encode()) > cfg().storage.max_assignment_bytes:
         raise HTTPException(413, "The assignment is too large to store. Clear large cell outputs and retry.")
 
     existing = await store.get_assignment(course_handle, body.assignment_id)

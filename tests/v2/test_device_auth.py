@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+import platform_config
 from tests.v2.conftest import bearer, login
 from v2 import authz, device_auth
 
@@ -65,12 +66,12 @@ def test_slow_down(client, clock):
     d = start(client)
     assert poll(client, d["device_code"]).json()["error"] == "authorization_pending"
     r = poll(client, d["device_code"]).json()  # immediately again
-    assert r["error"] == "slow_down" and r["interval"] == device_auth.POLL_INTERVAL + device_auth.SLOW_DOWN_STEP
+    assert r["error"] == "slow_down" and r["interval"] == device_auth.poll_interval() + platform_config.get().auth.device_slow_down_step_s
 
 
 def test_expired(client, clock):
     d = start(client)
-    clock["now"] += device_auth.DEVICE_CODE_TTL + dt.timedelta(seconds=1)
+    clock["now"] += device_auth.device_code_ttl() + dt.timedelta(seconds=1)
     assert poll(client, d["device_code"]).json()["error"] == "expired_token"
     login(client, "a@b.c")
     assert client.get("/v2/auth/activate", params={"user_code": d["user_code"]}).status_code == 400

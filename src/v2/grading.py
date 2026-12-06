@@ -15,15 +15,16 @@ import re
 
 from aita_format import Assignment, Question
 
+from platform_config import get as cfg
 from v2 import usage
 from v2.llm import LLM, Retriever
 from v2.store import Store, utcnow
 
-MAX_FIELD_CHARS = 60_000
 _MARKS = re.compile(r"total\s+marks\D+(\d+\.?\d*)", re.IGNORECASE)
 
 
-def _cut(s: str, n: int = MAX_FIELD_CHARS) -> str:
+def _cut(s: str, n: int | None = None) -> str:
+    n = n or cfg().grading.field_chars
     return s if len(s) <= n else s[:n] + "\n... [truncated]"
 
 

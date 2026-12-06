@@ -30,7 +30,7 @@ vertexai.init(project=os.environ.get("GOOGLE_CLOUD_PROJECT"), location=os.enviro
 
 # Kept for backward compatibility with callers that import it. Model choice
 # is now made per role by model_registry; this is only the tutor default.
-DEFAULT_MODEL = model_registry.DEFAULT_CHAINS["tutor"][0]
+DEFAULT_MODEL = model_registry.default_chains()["tutor"][0]
 
 # Default value used when a course doesn't yet have course_topics set; keeps
 # the prompt readable instead of leaving an empty noun phrase.

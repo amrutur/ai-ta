@@ -171,7 +171,7 @@ def test_reads_per_message_are_bounded(client, llm, fdb):
     fdb.reads = 0
     ask(client, tid, message="last")
     history = llm.stream_calls[-1]["messages"][:-1]
-    assert len(history) == 20  # MAX_HISTORY_TURNS, newest kept
+    assert len(history) == 20  # tutor.history_turns in platform-config.yaml, newest kept
     assert history[0].plain_text() == "m2"
     # Course and assignment came from the in-process cache; the turn history
     # is one bounded query. Thread, membership, quota counter, turns, writes'

@@ -26,12 +26,12 @@ import jwt
 from fastapi import Depends, HTTPException, Request
 
 import config
+from platform_config import get as cfg
 from v2.store import Store, norm_email
 
 ROLE_RANK = {"student": 1, "ta": 2, "instructor": 3}
 TOKEN_AUDIENCE = "aita-client"
 TOKEN_ISSUER = "ai-ta"
-ACCESS_TOKEN_TTL = dt.timedelta(hours=12)
 
 _LEGACY_INSTRUCTOR_FIELDS = ("instructor_gmail", "instructor_email", "created_by")
 _LEGACY_TA_FIELDS = ("ta_gmail", "ta_email")
@@ -73,8 +73,9 @@ def get_store() -> Store:
 # ---------------------------------------------------------------------------
 
 def issue_access_token(email: str, name: str, now: dt.datetime | None = None,
-                       ttl: dt.timedelta = ACCESS_TOKEN_TTL) -> tuple[str, int]:
+                       ttl: dt.timedelta | None = None) -> tuple[str, int]:
     now = now or dt.datetime.now(dt.UTC)
+    ttl = ttl or dt.timedelta(hours=cfg().auth.access_token_ttl_hours)
     payload = {
         "sub": norm_email(email), "email": norm_email(email), "name": name,
         "aud": TOKEN_AUDIENCE, "iss": TOKEN_ISSUER,

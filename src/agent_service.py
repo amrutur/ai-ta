@@ -19,6 +19,7 @@ from firestore_service import FirestoreSessionService
 from google.genai import types
 
 import model_registry
+import platform_config
 
 # ---------------------------------------------------------------------------
 # Prompt-size safety: truncate oversized text to stay within LLM token limits.
@@ -47,7 +48,7 @@ def truncate_prompt(prompt: str, max_chars: int = MAX_TOTAL_PROMPT_CHARS) -> str
 
 
 # Limit concurrent Gemini API calls to avoid rate-limit errors
-DEFAULT_SEMAPHORE_LIMIT = 5
+DEFAULT_SEMAPHORE_LIMIT = platform_config.get().models.v1_concurrency  # config/platform-config.yaml
 _gemini_semaphore = asyncio.Semaphore(DEFAULT_SEMAPHORE_LIMIT)
 _semaphore_limit = DEFAULT_SEMAPHORE_LIMIT
 

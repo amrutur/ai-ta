@@ -2,6 +2,7 @@
 
 import asyncio
 
+import platform_config
 from v2 import cache
 
 
@@ -13,7 +14,7 @@ def test_ttl_and_isolation(monkeypatch, store, fdb):
     t = [1000.0]
     monkeypatch.setattr(cache.time, "monotonic", lambda: t[0])
     cache.put(store.db, "course", "c1", {"course_name": "A"})
-    t[0] += cache.TTL_S["course"] + 1
+    t[0] += platform_config.get().cache.ttl_s["course"] + 1
     assert asyncio.run(store.get_course_cached("c1"))["course_name"] == "B"
     # Another database never sees these entries.
     from tests.v2.fake_firestore import FakeFirestore, FieldFilter, Increment

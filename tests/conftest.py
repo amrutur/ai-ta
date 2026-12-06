@@ -135,3 +135,12 @@ def mock_runner():
 def mock_session_service():
     """Mock FirestoreSessionService."""
     return AsyncMock()
+
+
+@pytest.fixture(autouse=True)
+def _restore_platform_config():
+    """Tests may install a modified platform config; put the original back."""
+    import platform_config
+    saved = platform_config.get()
+    yield
+    platform_config.use(saved)

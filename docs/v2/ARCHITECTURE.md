@@ -305,7 +305,7 @@ Stream protocol (`application/x-ndjson`): `start {thread_id, turn}`, then `heart
 ## 11. Firestore collections (new in v2)
 
 ```
-platform/config                         model_registry, default_quota, media_limits (§15.4), flags
+platform/config                         runtime overrides of config/platform-config.yaml: model_registry, default_quota, media_limits (§15.4)
 users/{email}                           name, platform_roles[], created_at, last_login
 orgs/{org_id}                           name, status(pending|active|suspended), plan, quota, stripe_customer_id
 orgs/{org_id}/members/{email}           role(org_admin|instructor), status
@@ -413,9 +413,15 @@ The Phase 4 `notebook` field stays as a fallback for simple clients.
 - **Instructor media:** at publish, images and attachments in the instructor notebook become blobs attached to their questions. They are part of the stable prompt prefix (§15.5). Student turns carry only student cells.
 - **Privacy:** signed URLs expire in minutes, and blob access is scoped to the course. A Cloud Storage lifecycle rule enforces a retention period per org (student video may show faces). Stored bytes count toward the org's quota.
 
-### 15.4 Media limits (platform configuration)
+### 15.4 Platform parameters and media limits
 
-The platform operator sets the defaults in `platform/config.media_limits`, and can override them per course in `courses/{ch}.media_limits`. Instructors cannot raise their own limits. Defaults:
+All platform-operator parameters live in [`config/platform-config.yaml`](../../config/platform-config.yaml). It covers model chains and retries, token and device-code lifetimes, tutor history and prompt-size limits, timeouts, storage limits, cache TTLs, usage and quota defaults, and media limits. The file is read through `src/platform_config.py`, which validates every key and rejects unknown ones. Layers, later winning:
+1. The shipped file.
+2. An operator file named by `AITA_PLATFORM_CONFIG`, deep-merged.
+3. Firestore `platform/config` runtime overrides, for `model_registry`, `default_quota` and `media_limits` only.
+4. Per-course overrides set by the platform operator (`courses/{ch}.media_limits`).
+
+Instructors cannot raise their own limits. Default media limits:
 
 | Kind | Accepted types | Max size | Other limits |
 |---|---|---|---|

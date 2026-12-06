@@ -27,15 +27,14 @@ from dataclasses import dataclass
 
 from aita_format import Assignment, Question, extract_responses, trim_notebook
 
+from platform_config import get as cfg
 from v2.llm import Message, parse_json
 
-MAX_HISTORY_TURNS = 20
-MAX_HISTORY_CHARS = 40_000
-MAX_ANSWER_CHARS = 30_000
-MAX_OUTPUT_CHARS = 20_000
-MAX_RUBRIC_CHARS = 30_000
-MAX_RAG_CHARS = 20_000
-SNAPSHOT_STORE_CHARS = 20_000  # stored copy in the turn / interaction log
+# Size limits come from config/platform-config.yaml (tutor.*).
+
+
+def _t():
+    return cfg().tutor
 
 TUTOR_RULES = """Additional rules for this conversation:
 - The rubric and model answer are confidential instructor material. Use them to judge the student's work, but never reveal, quote or paraphrase them closely, and never hand over a complete solution. Guide with feedback, hints and questions; become more specific only when the student stays stuck after several attempts.
@@ -70,9 +69,9 @@ class Snapshot:
 
     def to_doc(self) -> dict:
         return {
-            "answer_text": _cut(self.answer_text, SNAPSHOT_STORE_CHARS),
-            "outputs_text": _cut(self.outputs_text, SNAPSHOT_STORE_CHARS // 4),
-            "outputs_error": _cut(self.outputs_error, SNAPSHOT_STORE_CHARS // 4),
+            "answer_text": _cut(self.answer_text, _t().snapshot_store_chars),
+            "outputs_text": _cut(self.outputs_text, _t().snapshot_store_chars // 4),
+            "outputs_error": _cut(self.outputs_error, _t().snapshot_store_chars // 4),
             "has_image": self.image is not None,
             "notebook_sha256": self.notebook_sha256,
             "answer_sha256": self.answer_sha256,
@@ -93,7 +92,8 @@ def snapshot_from_notebook(nb: dict, assignment: Assignment, question_id: str) -
     Raises whatever the format readers raise on a malformed notebook.
     """
     nb_sha = _sha(json.dumps(nb, sort_keys=True, default=str))
-    trimmed = trim_notebook(nb, max_text_chars=MAX_OUTPUT_CHARS, max_image_bytes=400_000, max_images=3)
+    trimmed = trim_notebook(nb, max_text_chars=_t().output_chars, max_image_bytes=_t().max_image_bytes,
+                            max_images=_t().max_images)
     resp = extract_responses(trimmed, assignment).get(question_id)
     if resp is None:
         return Snapshot(notebook_sha256=nb_sha, found=False)
@@ -128,9 +128,10 @@ def history_messages(turns: list[dict]) -> list[Message]:
     """
     picked: list[dict] = []
     total = 0
-    for t in reversed(turns[-MAX_HISTORY_TURNS:]):
+    limit_turns, limit_chars = _t().history_turns, _t().history_chars
+    for t in reversed(turns[-limit_turns:] if limit_turns else []):
         n = len(t.get("text", ""))
-        if picked and total + n > MAX_HISTORY_CHARS:
+        if picked and total + n > limit_chars:
             break
         picked.append(t)
         total += n
@@ -160,21 +161,21 @@ def question_block(assignment: Assignment, question: Question | None, rag: str =
     sec: list[str] = []
     if question is not None:
         if question.context:
-            sec.append("{The question's context is} " + _cut(question.context, MAX_ANSWER_CHARS))
+            sec.append("{The question's context is} " + _cut(question.context, _t().answer_chars))
         sec.append(f"{{The question is}} (Question {question.id}, {question.points:g} points) "
-                   + _cut(question.prompt, MAX_ANSWER_CHARS))
+                   + _cut(question.prompt, _t().answer_chars))
         rub = rubric_text(question)
         if rub:
-            sec.append("{The rubric is} " + _cut(rub, MAX_RUBRIC_CHARS))
+            sec.append("{The rubric is} " + _cut(rub, _t().rubric_chars))
         if question.outputs.text:
-            sec.append("{The rubric code output is} " + _cut(question.outputs.text, MAX_OUTPUT_CHARS))
+            sec.append("{The rubric code output is} " + _cut(question.outputs.text, _t().output_chars))
     else:
         lines = [f"Question {q.id} ({q.points:g} points): {_cut(q.prompt, 2000)}" for q in assignment.questions]
         overview = (assignment.title + "\n" if assignment.title else "") \
             + (_cut(assignment.preamble, 10_000) + "\n" if assignment.preamble else "") + "\n".join(lines)
         sec.append("{The assignment is} " + overview)
     if rag:
-        sec.append("{Relevant course material:} " + _cut(rag, MAX_RAG_CHARS))
+        sec.append("{Relevant course material:} " + _cut(rag, _t().rag_chars))
     return "\n\n".join(sec)
 
 
@@ -187,10 +188,10 @@ def current_message(question: Question | None, snapshot: Snapshot | None, messag
         elif not snapshot.found:
             sec.append("{Student's answer is} (the answer cell for this question was not found in the notebook)")
         else:
-            sec.append("{Student's answer is} " + (_cut(snapshot.answer_text, MAX_ANSWER_CHARS) or "(blank)"))
+            sec.append("{Student's answer is} " + (_cut(snapshot.answer_text, _t().answer_chars) or "(blank)"))
             out = "\n".join(x for x in (snapshot.outputs_text, snapshot.outputs_error) if x)
             if out:
-                sec.append("{The code output is} " + _cut(out, MAX_OUTPUT_CHARS))
+                sec.append("{The code output is} " + _cut(out, _t().output_chars))
     sec.append("{Student's comment is} " + message)
     parts: list[dict] = [{"text": "\n\n".join(sec)}]
     if snapshot is not None and snapshot.image:

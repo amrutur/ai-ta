@@ -32,6 +32,7 @@ from aita_format import Assignment
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
+from platform_config import get as cfg
 from v2 import cache, policy, tutor, usage
 from v2.authz import (
     CourseAccess,
@@ -47,9 +48,6 @@ from v2.store import Store, utcnow
 
 router = APIRouter(tags=["v2 tutor"])
 
-HEARTBEAT_S = 15.0
-BUSY_TIMEOUT_S = 180.0
-DEFAULT_RATE_LIMIT_WINDOW = 3600
 _STAFF = ("ta", "instructor")
 
 # thread_id -> monotonic start time of the reply being generated (per process).
@@ -173,7 +171,7 @@ def _check_rate_limit(course: dict, ch: str, email: str) -> None:
     if not limit:
         return
     from rate_limiter import student_rate_limiter
-    window = course.get("student_rate_limit_window") or DEFAULT_RATE_LIMIT_WINDOW
+    window = course.get("student_rate_limit_window") or cfg().tutor.rate_limit_window_s
     if not student_rate_limiter.check_and_record(ch, email, int(limit), int(window)):
         raise HTTPException(429, f"You have reached the limit of {limit} tutor requests per "
                                  f"{int(window) // 60} minutes for this course. Please try again later.")
@@ -181,7 +179,7 @@ def _check_rate_limit(course: dict, ch: str, email: str) -> None:
 
 def _claim(tid: str) -> None:
     started = _busy.get(tid)
-    if started is not None and time.monotonic() - started < BUSY_TIMEOUT_S:
+    if started is not None and time.monotonic() - started < cfg().tutor.busy_timeout_s:
         raise HTTPException(409, "The tutor is still answering your previous message in this thread.")
     _busy[tid] = time.monotonic()
 
@@ -259,8 +257,6 @@ async def post_message(thread_id: str, body: TutorMessage,
     return StreamingResponse(ctx.run(), media_type="application/x-ndjson")
 
 
-RAG_REFRESH = dt.timedelta(hours=24)
-
 
 class _TurnContext:
     """State of one tutor turn; ``run`` is the NDJSON stream body."""
@@ -285,13 +281,13 @@ class _TurnContext:
             reply, model, use = "", None, None
             try:
                 turns, rag = await asyncio.gather(
-                    self.store.recent_turns(self.tid, tutor.MAX_HISTORY_TURNS),
+                    self.store.recent_turns(self.tid, cfg().tutor.history_turns),
                     self._thread_rag(),
                 )
                 system, messages = tutor.build_tutor_request(
                     self.course, self.assignment, self.question, turns, self.snapshot, self.body.message, rag)
                 stream = self.llm.stream("tutor", system, messages, preferred=self.course.get("ai_model") or None)
-                async for ev in _with_heartbeat(stream, HEARTBEAT_S):
+                async for ev in _with_heartbeat(stream, cfg().tutor.heartbeat_s):
                     if ev is None:
                         yield _nd({"type": "heartbeat"})
                         continue
@@ -328,10 +324,10 @@ class _TurnContext:
         identical across turns and Gemini's implicit cache can reuse it.
         """
         at = self.thread.get("rag_at")
-        if at is not None and utcnow() - _aware(at) < RAG_REFRESH:
+        if at is not None and utcnow() - _aware(at) < dt.timedelta(hours=cfg().tutor.rag_refresh_hours):
             return self.thread.get("rag") or ""
         rag = (await self.retriever(self.ch, tutor.rag_query(self.assignment, self.question)) or "")
-        rag = rag[:tutor.MAX_RAG_CHARS]
+        rag = rag[:cfg().tutor.rag_chars]
         await self.store.update_thread(self.tid, {"rag": rag, "rag_at": utcnow()})
         return rag
 
@@ -355,7 +351,7 @@ class _TurnContext:
 
     async def _assess_and_log(self, reply: str, model: str | None, use: Usage | None) -> None:
         assessment, err = None, None
-        if self.course.get("assessment_enabled", True):
+        if self.course.get("assessment_enabled", cfg().tutor.assessment_enabled):
             try:
                 c = await self.llm.generate(
                     "utility", tutor.ASSESSMENT_SYSTEM,

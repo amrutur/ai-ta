@@ -18,9 +18,9 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-TTL_S = {"course": 30.0, "assignment": 30.0, "org": 60.0, "platform": 60.0}
-MAX_ENTRIES = 2048
-MAX_PARSED = 256
+from platform_config import get as cfg
+
+# TTLs and sizes: config/platform-config.yaml (cache.*).
 
 _MISSING = object()
 _entries: OrderedDict[tuple, tuple[float, Any]] = OrderedDict()
@@ -36,7 +36,7 @@ def get(db: Any, kind: str, *key: str) -> Any:
     """Return the cached value, or the module sentinel ``MISSING``."""
     k = _key(db, kind, key)
     hit = _entries.get(k)
-    if hit is None or time.monotonic() - hit[0] > TTL_S.get(kind, 30.0):
+    if hit is None or time.monotonic() - hit[0] > cfg().cache.ttl_s.get(kind, 30.0):
         stats["misses"] += 1
         return _MISSING
     _entries.move_to_end(k)
@@ -49,7 +49,7 @@ def put(db: Any, kind: str, *key_and_value: Any) -> None:
     k = _key(db, kind, tuple(key))
     _entries[k] = (time.monotonic(), value)
     _entries.move_to_end(k)
-    while len(_entries) > MAX_ENTRIES:
+    while len(_entries) > cfg().cache.max_entries:
         _entries.popitem(last=False)
 
 
@@ -65,7 +65,7 @@ def parsed_assignment(ch: str, aid: str, doc: dict):
     if a is None:
         a = Assignment.from_dict(doc["assignment"])
         _parsed[k] = a
-        while len(_parsed) > MAX_PARSED:
+        while len(_parsed) > cfg().cache.max_parsed_assignments:
             _parsed.popitem(last=False)
     else:
         _parsed.move_to_end(k)

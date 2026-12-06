@@ -141,11 +141,12 @@ from storage_utils import upload_blob, generate_signed_upload_url, list_blobs
 from rag import build_course_index, retrieve_context
 import agent
 import model_registry
+import platform_config
 from rate_limiter import student_rate_limiter
 import datetime
 from collections import defaultdict
 
-DEFAULT_RATE_LIMIT_WINDOW = 3600  # 1 hour
+DEFAULT_RATE_LIMIT_WINDOW = platform_config.get().tutor.rate_limit_window_s  # config/platform-config.yaml
 
 # --- FastAPI Application ---
 app = FastAPI(title="AI-TA Agent API")
@@ -1873,7 +1874,7 @@ async def model_status(request: Request, probe: bool = False):
         probes = {m: {"ok": ok, "detail": d} for m, (ok, d) in zip(unique, results)}
     return {
         "registry": registry,
-        "defaults": model_registry.DEFAULT_CHAINS,
+        "defaults": model_registry.default_chains(),
         "agent_type_roles": model_registry.AGENT_TYPE_ROLES,
         "unhealthy": model_registry.unhealthy_models(),
         "probes": probes,

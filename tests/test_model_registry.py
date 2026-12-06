@@ -13,6 +13,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 import model_registry
+import platform_config
 from agent_service import public_error_message, run_agent_and_get_response
 
 
@@ -50,12 +51,12 @@ def _clean_registry():
 
 class TestResolveChain:
     def test_defaults_per_role(self):
-        assert model_registry.resolve_chain("tutor") == model_registry.DEFAULT_CHAINS["tutor"]
+        assert model_registry.resolve_chain("tutor") == model_registry.default_chains()["tutor"]
 
     def test_preferred_model_goes_first(self):
         chain = model_registry.resolve_chain("tutor", "my-model")
         assert chain[0] == "my-model"
-        assert chain[1:] == model_registry.DEFAULT_CHAINS["tutor"]
+        assert chain[1:] == model_registry.default_chains()["tutor"]
 
     def test_preferred_alias_expands(self):
         model_registry.set_overrides({"premium": ["big-a", "big-b"]})
@@ -67,7 +68,7 @@ class TestResolveChain:
         assert model_registry.resolve_chain("tutor") == ["x", "y"]
 
     def test_dedupes(self):
-        first = model_registry.DEFAULT_CHAINS["tutor"][0]
+        first = model_registry.default_chains()["tutor"][0]
         chain = model_registry.resolve_chain("tutor", first)
         assert chain.count(first) == 1
 
@@ -81,8 +82,11 @@ class TestResolveChain:
         assert model_registry.primary_model("tutor", "gemini-2.5-pro") != "gemini-2.5-pro"
 
     def test_unhealthy_expires(self, monkeypatch):
+        platform_config.use(platform_config.with_overrides({"models": {"unhealthy_ttl_s": 60}}))
         model_registry.mark_unhealthy("a")
-        monkeypatch.setattr(model_registry, "UNHEALTHY_TTL_SECONDS", -1)
+        assert not model_registry.is_healthy("a")
+        marked, reason = model_registry._unhealthy["a"]
+        model_registry._unhealthy["a"] = (marked - 61, reason)
         assert model_registry.is_healthy("a")
 
     def test_next_model_excludes(self):

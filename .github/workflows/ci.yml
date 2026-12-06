@@ -27,7 +27,7 @@ jobs:
 
       # Blocking lint for code that is already clean (v2 and new modules).
       - name: Lint (blocking, clean paths)
-        run: ruff check src/v2 src/model_registry.py tests/v2 tests/test_model_registry.py packages/
+        run: ruff check src/v2 src/model_registry.py src/platform_config.py tests/v2 tests/test_model_registry.py tests/test_platform_config.py packages/
 
       # The legacy v1 code base has ~270 pre-existing findings; report them
       # without failing the build until a dedicated cleanup PR lands.

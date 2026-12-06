@@ -3,6 +3,7 @@
 import pytest
 from aita_format import Question, RubricComponent
 
+import platform_config
 from v2 import grading, tutor
 
 
@@ -17,7 +18,7 @@ def test_history_alternates_and_starts_with_user():
 
 
 def test_history_budget_keeps_newest(monkeypatch):
-    monkeypatch.setattr(tutor, "MAX_HISTORY_CHARS", 10)
+    platform_config.use(platform_config.with_overrides({"tutor": {"history_chars": 10}}))
     msgs = tutor.history_messages(turns(("student", "x" * 8), ("tutor", "y" * 8), ("student", "new"), ("tutor", "ok")))
     assert [m.plain_text() for m in msgs] == ["new", "ok"]
 

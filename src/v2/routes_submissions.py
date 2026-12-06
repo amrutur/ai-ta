@@ -18,6 +18,7 @@ from aita_format import Assignment, extract_responses, trim_notebook
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
+from platform_config import get as cfg
 from v2 import grading, usage
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.llm import LLM, Retriever, get_llm, get_retriever
@@ -26,9 +27,6 @@ from v2.store import Store, norm_email, utcnow
 
 router = APIRouter(prefix="/courses/{course_handle}/assignments/{assignment_id}", tags=["v2 submissions"])
 
-MAX_ANSWER_CHARS = 50_000
-MAX_SUBMISSION_BYTES = 900_000
-HEARTBEAT_S = 15.0
 _STAFF = ("ta", "instructor")
 
 
@@ -68,14 +66,16 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
         raise HTTPException(403, "Submissions for this assignment are closed.")
     assignment = Assignment.from_dict(doc["assignment"])
     try:
-        nb = trim_notebook(body.notebook, max_text_chars=20_000, max_image_bytes=0)
+        nb = trim_notebook(body.notebook, max_text_chars=cfg().storage.submission_output_chars, max_image_bytes=0)
         found = extract_responses(nb, assignment)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(422, f"Could not read the notebook: {type(e).__name__}") from None
 
+    lim = cfg().storage
     responses = {
-        qid: {"text": _cut(r.text, MAX_ANSWER_CHARS), "outputs_text": _cut(r.outputs.text, 20_000),
-              "outputs_error": _cut(r.outputs.error, 5_000)}
+        qid: {"text": _cut(r.text, lim.submission_answer_chars),
+              "outputs_text": _cut(r.outputs.text, lim.submission_output_chars),
+              "outputs_error": _cut(r.outputs.error, lim.submission_output_chars // 4)}
         for qid, r in found.items()
     }
     answered = [q.id for q in assignment.questions if q.id in found and not found[q.id].is_blank]
@@ -88,7 +88,7 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
         "notebook_sha256": hashlib.sha256(json.dumps(body.notebook, sort_keys=True, default=str).encode()).hexdigest(),
         "responses": responses, "answered": answered, "blank": blank, "grade": None,
     }
-    if len(json.dumps(sub, default=str).encode()) > MAX_SUBMISSION_BYTES:
+    if len(json.dumps(sub, default=str).encode()) > lim.max_submission_bytes:
         raise HTTPException(413, "The submission is too large. Clear large cell outputs and retry.")
     await store.put_submission(course_handle, assignment_id, principal.email, sub)
     course = await store.get_course(course_handle) or {}
@@ -170,7 +170,7 @@ async def grade(course_handle: str, assignment_id: str, body: GradeRun,
         results = []
         pending = set(tasks)
         while pending:
-            done, pending = await asyncio.wait(pending, timeout=HEARTBEAT_S, return_when=asyncio.FIRST_COMPLETED)
+            done, pending = await asyncio.wait(pending, timeout=cfg().grading.heartbeat_s, return_when=asyncio.FIRST_COMPLETED)
             if not done:
                 yield json.dumps({"type": "heartbeat"}) + "\n"
                 continue

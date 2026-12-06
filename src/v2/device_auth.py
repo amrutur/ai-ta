@@ -24,6 +24,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from platform_config import get as cfg
 from v2.authz import get_store, issue_access_token
 from v2.store import Store, norm_email, utcnow
 
@@ -31,9 +32,15 @@ router = APIRouter(prefix="/auth", tags=["v2 auth"])
 
 USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ"  # no vowels (no words), no 0/O/1/I confusion
 USER_CODE_LEN = 8
-DEVICE_CODE_TTL = dt.timedelta(minutes=10)
-POLL_INTERVAL = 5  # seconds
-SLOW_DOWN_STEP = 5
+# Timings come from config/platform-config.yaml (auth.*).
+
+
+def device_code_ttl() -> dt.timedelta:
+    return dt.timedelta(seconds=cfg().auth.device_code_ttl_s)
+
+
+def poll_interval() -> int:
+    return cfg().auth.device_poll_interval_s
 
 
 def _hash(device_code: str) -> str:
@@ -84,7 +91,7 @@ async def device_authorization(request: Request, store: Store = Depends(get_stor
     now = utcnow()
     await store.create_device_code(_hash(device_code), user_code, {
         "status": "pending", "client": client, "created_at": now,
-        "expires_at": now + DEVICE_CODE_TTL, "interval": POLL_INTERVAL, "last_poll": None,
+        "expires_at": now + device_code_ttl(), "interval": poll_interval(), "last_poll": None,
     })
     base = str(request.base_url).rstrip("/")
     verify = f"{base}/v2/auth/activate"
@@ -93,8 +100,8 @@ async def device_authorization(request: Request, store: Store = Depends(get_stor
         "user_code": user_code,
         "verification_uri": verify,
         "verification_uri_complete": f"{verify}?user_code={quote(user_code)}",
-        "expires_in": int(DEVICE_CODE_TTL.total_seconds()),
-        "interval": POLL_INTERVAL,
+        "expires_in": int(device_code_ttl().total_seconds()),
+        "interval": poll_interval(),
     }
 
 
@@ -123,10 +130,10 @@ async def device_token(request: Request, store: Store = Depends(get_store)):
     if rec.get("status") == "denied":
         return _oauth_error("access_denied", "Sign-in was denied.")
 
-    interval = int(rec.get("interval") or POLL_INTERVAL)
+    interval = int(rec.get("interval") or poll_interval())
     last = rec.get("last_poll")
     if last is not None and (now - _as_aware(last)).total_seconds() < interval:
-        interval += SLOW_DOWN_STEP
+        interval += cfg().auth.device_slow_down_step_s
         await store.update_device_code(h, {"interval": interval, "last_poll": now})
         return _oauth_error("slow_down", "Polling too fast.", interval=interval)
 

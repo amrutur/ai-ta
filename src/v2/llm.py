@@ -19,12 +19,12 @@ import asyncio
 import base64
 import json
 import logging
-import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
 import model_registry
+from platform_config import get as cfg
 
 
 @dataclass
@@ -120,7 +120,7 @@ class GenaiLLM:
     """Real model access with registry fallback and a process-wide concurrency cap."""
 
     def __init__(self, concurrency: int | None = None):
-        self._sem = asyncio.Semaphore(concurrency or int(os.environ.get("V2_LLM_CONCURRENCY", "8")))
+        self._sem = asyncio.Semaphore(concurrency or cfg().models.v2_concurrency)
 
     async def stream(self, role: str, system: str, messages: list[Message],
                      preferred: str | None = None) -> AsyncIterator[StreamEvent]:
@@ -141,7 +141,8 @@ class GenaiLLM:
             config["response_schema"] = json_schema
         async with self._sem:
             resp, model = await model_registry.generate_content(
-                role, _to_genai(messages), config=config or None, preferred=preferred, max_retries=3)
+                role, _to_genai(messages), config=config or None, preferred=preferred,
+                max_retries=cfg().models.generate_retries)
         meta = getattr(resp, "usage_metadata", None)
         return Completion(_chunk_text(resp), model, Usage.from_genai(meta) if meta else Usage())
 
@@ -161,7 +162,6 @@ def get_llm() -> LLM:
 # ---------------------------------------------------------------------------
 
 Retriever = Callable[[str, str], Awaitable[str]]
-RAG_TIMEOUT_S = 10.0
 
 
 async def _rag_retrieve(course_handle: str, query: str) -> str:
@@ -170,7 +170,7 @@ async def _rag_retrieve(course_handle: str, query: str) -> str:
         return ""
     try:
         from rag import retrieve_context
-        return await asyncio.wait_for(retrieve_context(course_handle, query), RAG_TIMEOUT_S) or ""
+        return await asyncio.wait_for(retrieve_context(course_handle, query), cfg().tutor.rag_timeout_s) or ""
     except Exception as e:  # noqa: BLE001
         logging.warning("RAG retrieval failed for %s: %s", course_handle, e)
         return ""

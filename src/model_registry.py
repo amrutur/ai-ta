@@ -12,7 +12,8 @@ a cool-down period and the next candidate in the chain is used.
 
 Configuration layers (later wins)
 ---------------------------------
-1. ``DEFAULT_CHAINS`` below — code defaults, owned by developers.
+1. ``models.chains`` in ``config/platform-config.yaml`` (plus an optional
+   operator file) — see ``platform_config``.
 2. Firestore ``platform/config`` document, field ``model_registry`` —
    ``{role_or_alias: [model_id, ...]}`` — owned by the platform provider and
    editable at runtime via ``POST /update_global_config``.
@@ -33,22 +34,16 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
+from platform_config import get as cfg
+
 # ---------------------------------------------------------------------------
 # Defaults
 # ---------------------------------------------------------------------------
 
-# Verified against Vertex AI (location=global) on 2026-12-05.
-# gemini-2.5-pro / gemini-2.5-flash return 404 as of that date.
-DEFAULT_CHAINS: dict[str, list[str]] = {
-    # Interactive student tutoring: latency matters, GA model first.
-    "tutor": ["gemini-3.5-flash", "gemini-3-flash-preview"],
-    # Instructor assistance (rubric review, question writing).
-    "instructor": ["gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3-flash-preview"],
-    # Per-question and PDF-report scoring.
-    "scoring": ["gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3-flash-preview"],
-    # Small structured-output utility calls (e.g. PDF author extraction).
-    "utility": ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview"],
-}
+def default_chains() -> dict[str, list[str]]:
+    """Role chains from platform-config.yaml (tutor, instructor, scoring, utility)."""
+    return cfg().models.chains
+
 
 # ADK agent type -> registry role.
 AGENT_TYPE_ROLES: dict[str, str] = {
@@ -58,9 +53,6 @@ AGENT_TYPE_ROLES: dict[str, str] = {
     "scoring_qa": "scoring",
     "scoring_report": "scoring",
 }
-
-# How long a model that returned NOT_FOUND / PERMISSION_DENIED is skipped.
-UNHEALTHY_TTL_SECONDS = 30 * 60
 
 # ---------------------------------------------------------------------------
 # State
@@ -108,7 +100,7 @@ def set_overrides(overrides: dict[str, Iterable[str]] | None) -> None:
 
 def get_registry() -> dict[str, list[str]]:
     """Return the effective registry (defaults merged with overrides)."""
-    reg = {k: list(v) for k, v in DEFAULT_CHAINS.items()}
+    reg = {k: list(v) for k, v in default_chains().items()}
     reg.update({k: list(v) for k, v in _overrides.items()})
     return reg
 
@@ -125,7 +117,8 @@ def is_healthy(model: str) -> bool:
     entry = _unhealthy.get(model)
     if not entry:
         return True
-    if time.monotonic() - entry[0] > UNHEALTHY_TTL_SECONDS:
+    # A model that returned NOT_FOUND / PERMISSION_DENIED is skipped this long.
+    if time.monotonic() - entry[0] > cfg().models.unhealthy_ttl_s:
         _unhealthy.pop(model, None)
         return True
     return False
@@ -174,7 +167,7 @@ def resolve_chain(role: str, preferred: str | None = None) -> list[str]:
     if preferred:
         preferred = preferred.strip()
         chain.extend(reg.get(preferred, [preferred]))
-    chain.extend(reg.get(role, DEFAULT_CHAINS["tutor"]))
+    chain.extend(reg.get(role) or reg["tutor"])
     chain = _clean_chain(chain)
     healthy = [m for m in chain if is_healthy(m)]
     sick = [m for m in chain if not is_healthy(m)]
@@ -254,8 +247,11 @@ def _client():
     return _genai_client
 
 
-RETRY_BASE_DELAY_S = 2.0
 _sleep = asyncio.sleep  # patched in tests
+
+
+async def _backoff(attempt: int) -> None:
+    await _sleep(cfg().models.retry_base_delay_s * 2 ** attempt)
 
 
 def _note_unavailable(role: str, model: str, exc: Exception) -> None:
@@ -285,7 +281,7 @@ async def generate_content(role: str, contents: Any, config: Any = None,
                 return resp, model
             except Exception as exc:  # noqa: BLE001
                 if is_resource_exhausted(exc) and attempt < max_retries:
-                    await _sleep(RETRY_BASE_DELAY_S * 2 ** attempt)
+                    await _backoff(attempt)
                     attempt += 1
                     continue
                 if not is_model_unavailable(exc):
@@ -297,7 +293,7 @@ async def generate_content(role: str, contents: Any, config: Any = None,
 
 
 async def generate_content_stream(role: str, contents: Any, config: Any = None,
-                                  preferred: str | None = None, max_retries: int = 2):
+                                  preferred: str | None = None, max_retries: int | None = None):
     """Streaming ``generate_content`` with the same fallback as above.
 
     Yields ``(chunk, model_used)``. Fallback and 429 retries only happen
@@ -305,6 +301,8 @@ async def generate_content_stream(role: str, contents: Any, config: Any = None,
     switching models would produce a spliced reply, so later errors
     propagate.
     """
+    if max_retries is None:
+        max_retries = cfg().models.stream_retries
     tried: list[str] = []
     last: Exception | None = None
     for model in resolve_chain(role, preferred):
@@ -321,7 +319,7 @@ async def generate_content_stream(role: str, contents: Any, config: Any = None,
                 return
             except Exception as exc:  # noqa: BLE001
                 if is_resource_exhausted(exc) and attempt < max_retries:
-                    await _sleep(RETRY_BASE_DELAY_S * 2 ** attempt)
+                    await _backoff(attempt)
                     attempt += 1
                     continue
                 if not is_model_unavailable(exc):

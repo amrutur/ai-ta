@@ -266,3 +266,8 @@ docker run -p 8080:8080 \
 - Adjust `--min-instances` to 0 to scale to zero when not in use
 - Set appropriate `--max-instances` based on expected load
 - Monitor usage in Google Cloud Console > Cloud Run > Metrics
+
+
+## Platform parameters
+
+The operator's tunable parameters (model chains, tutor history and prompt limits, timeouts, cache TTLs, quotas, media limits) are in `config/platform-config.yaml`, which ships in the image. To change them without editing the repo, put only the keys you want to change in a YAML file, mount it into the service (for example as a Secret Manager secret mounted as a file), and point `AITA_PLATFORM_CONFIG` at it. Add the variable with `--update-env-vars`, so the other variables are kept. The server validates the merged config at startup and refuses to start on an unknown key or an out-of-range value; check the revision logs if a deploy does not become ready. Model chains, the default quota and media limits can also be changed at runtime (Firestore `platform/config`), without a redeploy.

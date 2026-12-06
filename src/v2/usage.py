@@ -6,7 +6,9 @@ and ``usage_monthly/{org}_{yyyymm}``. The quota check reads the single
 monthly document, so it costs one read per request.
 
 Quota source: ``orgs/{org}.quota.monthly_tokens``, else
-``platform/config.default_quota.monthly_tokens``, else unlimited. Courses
+``platform/config.default_quota.monthly_tokens`` (Firestore runtime
+override), else ``usage.default_quota`` in platform-config.yaml, else
+unlimited. Courses
 created by v1 have no org; they are accounted under ``_unassigned`` and use
 the platform default.
 
@@ -23,12 +25,11 @@ import datetime as dt
 import logging
 from dataclasses import dataclass
 
+from platform_config import get as cfg
 from v2.llm import Usage
 from v2.store import Store, utcnow
 
 UNASSIGNED_ORG = "_unassigned"
-WARN_FRACTION = 0.8
-USAGE_EVENT_RETENTION = dt.timedelta(days=400)
 
 QUOTA_EXHAUSTED_MESSAGE = ("This course's AI tutor budget for the month has been used up. "
                            "Please let your instructor know.")
@@ -61,7 +62,7 @@ class QuotaStatus:
 
     @property
     def warning(self) -> bool:
-        return self.limit is not None and self.fraction >= WARN_FRACTION
+        return self.limit is not None and self.fraction >= cfg().usage.warn_fraction
 
     def notice(self) -> str | None:
         if not self.warning:
@@ -84,6 +85,8 @@ async def quota_status(store: Store, course: dict) -> QuotaStatus:
     if limit is None:
         limit = _limit((await store.get_platform_config_cached()).get("default_quota"))
     if limit is None:
+        limit = cfg().usage.default_quota.monthly_tokens
+    if limit is None:
         return QuotaStatus(None, 0)
     month = await store.get_usage_month(key, month_key()) or {}
     return QuotaStatus(limit, int(month.get("total_tokens") or 0))
@@ -97,7 +100,7 @@ async def record(store: Store, *, course: dict, course_handle: str, user: str, p
         now = utcnow()
         key = org_key(course)
         event = {
-            "ts": now, "expire_at": now + USAGE_EVENT_RETENTION,
+            "ts": now, "expire_at": now + dt.timedelta(days=cfg().usage.event_retention_days),
             "org_id": key, "course_handle": course_handle, "user": user,
             "purpose": purpose, "role": role, "model": model or "",
             **u.to_dict(), **extra,

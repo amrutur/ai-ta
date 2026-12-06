@@ -1,0 +1,99 @@
+# AI-TA platform configuration: the platform operator's parameters.
+#
+# Layers (later wins):
+#   1. This file: the defaults, shipped with the server image.
+#   2. An operator file named by the env var AITA_PLATFORM_CONFIG (for
+#      example a Cloud Run secret mounted as a file). It only needs the keys
+#      it changes; it is deep-merged over this file.
+#   3. Runtime overrides in Firestore platform/config, editable without a
+#      redeploy, for these keys only: model_registry (POST
+#      /update_global_config), default_quota and media_limits.
+#   4. Per-course overrides set by the platform operator (never by
+#      instructors): courses/{ch}.media_limits.
+#
+# Every key is validated at startup (unknown keys are rejected, to catch
+# typos). See docs/v2/ARCHITECTURE.md §15.4 and §10.
+
+models:
+  # Role -> ordered fallback chain of model ids (model_registry.py). A course's
+  # ai_model is tried first; other keys act as aliases a course can name.
+  # Verified against Vertex AI (location=global) on 2026-12-05.
+  chains:
+    tutor: [gemini-3.5-flash, gemini-3-flash-preview]
+    instructor: [gemini-3.1-pro-preview, gemini-3.5-flash, gemini-3-flash-preview]
+    scoring: [gemini-3.1-pro-preview, gemini-3.5-flash, gemini-3-flash-preview]
+    utility: [gemini-3.5-flash-lite, gemini-3.5-flash, gemini-3-flash-preview]
+  unhealthy_ttl_s: 1800        # a model that 404s/403s is skipped for this long
+  retry_base_delay_s: 2.0      # 429 backoff: base * 2^attempt
+  stream_retries: 2            # 429 retries before the first streamed chunk
+  generate_retries: 3          # 429 retries for non-streamed calls (assessment, grading)
+  v2_concurrency: 8            # concurrent model calls per instance, v2 API
+  v1_concurrency: 5            # same for v1 endpoints (runtime-adjustable via /update_global_config)
+
+auth:
+  access_token_ttl_hours: 12   # notebook-client bearer tokens (device flow)
+  device_code_ttl_s: 600       # how long a device sign-in code stays valid
+  device_poll_interval_s: 5    # minimum client polling interval
+  device_slow_down_step_s: 5   # added to the interval when a client polls too fast
+
+tutor:
+  history_turns: 20            # previous turns sent to the model per message
+  history_chars: 40000         # ... and at most this many characters of them
+  answer_chars: 30000          # student answer / question text per prompt section
+  output_chars: 20000          # code output per prompt section
+  rubric_chars: 30000
+  rag_chars: 20000             # course material per prompt
+  snapshot_store_chars: 20000  # answer text kept with each turn and in the interaction log
+  max_images: 3                # images taken from a student notebook per message
+  max_image_bytes: 400000      # per image, before the media store (phase 4b step 3)
+  rag_timeout_s: 10            # course-material retrieval never blocks a reply longer than this
+  rag_refresh_hours: 24        # per-thread course material is re-retrieved after this
+  heartbeat_s: 15              # NDJSON heartbeat while waiting for the model
+  busy_timeout_s: 180          # a thread is "busy" (409) for at most this long
+  rate_limit_window_s: 3600    # default window for a course's student_rate_limit
+  assessment_enabled: true     # hidden per-turn assessment, unless a course turns it off
+
+grading:
+  field_chars: 60000           # question / rubric / answer per scoring prompt
+  heartbeat_s: 15
+
+storage:
+  max_assignment_bytes: 900000   # normalized assignment document (Firestore limit is 1 MiB)
+  max_submission_bytes: 900000
+  submission_answer_chars: 50000 # per answer stored with a submission
+  submission_output_chars: 20000
+
+cache:
+  # In-process cache of rarely-changing reads; writes in the same process
+  # invalidate immediately, other instances catch up within the TTL.
+  ttl_s: {course: 30, assignment: 30, org: 60, platform: 60}
+  max_entries: 2048
+  max_parsed_assignments: 256
+
+usage:
+  warn_fraction: 0.8           # staff see a notice from this share of the monthly quota
+  event_retention_days: 400    # usage_events TTL
+  default_quota:
+    monthly_tokens: null       # per org when the org has none; null = unlimited
+
+media_limits:
+  # Defaults for uploads (phase 4b step 3). Sizes in MB.
+  image:
+    types: [image/png, image/jpeg, image/webp, image/gif]
+    max_mb: 10
+    model_max_px: 2048         # resized copy sent to the model
+  video:
+    types: [video/mp4, video/webm, video/quicktime]
+    max_mb: 100
+    max_seconds: 120
+    model_fps: 1               # frames sampled per second for the model
+  audio:
+    types: [audio/wav, audio/mpeg, audio/mp4, audio/ogg, audio/flac]
+    max_mb: 25
+    max_seconds: 600
+  lidar:
+    types: [ply, pcd, las, laz]  # stored as binary little-endian PLY; others are converted
+    max_mb: 50
+    max_points: 2000000
+  max_attachments_per_message: 4
+  course_storage_gb: 5
