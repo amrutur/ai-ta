@@ -12,7 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 
-from aita_format import Assignment, FormatError, read_assignment, trim_notebook
+from aita_format import Assignment, FormatError, read_assignment, release, trim_notebook
+from aita_format import items as fmt_items
 from fastapi import APIRouter, Depends, HTTPException
 
 from platform_config import get as cfg
@@ -75,6 +76,12 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
     # Firestore documents are limited to 1 MiB (storage.max_assignment_bytes keeps headroom).
     if len(json.dumps(a_dict, default=str).encode()) > cfg().storage.max_assignment_bytes:
         raise HTTPException(413, "The assignment is too large to store. Clear large cell outputs and retry.")
+    try:
+        student_nb, segs = release(nb, assignment)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(422, f"Could not build the student notebook: {type(e).__name__}: {e}") from None
+    if len(json.dumps(student_nb, default=str).encode()) > cfg().storage.max_release_bytes:
+        raise HTTPException(413, "The student notebook is too large to store. Clear large cell outputs and retry.")
 
     existing = await store.get_assignment(course_handle, body.assignment_id)
     now = utcnow()
@@ -92,13 +99,23 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
         "updated_at": now, "updated_by": principal.email,
     }
     await store.put_assignment(course_handle, body.assignment_id, doc)
+    blanks = {c["metadata"]["aita"]["cell_id"]: c["metadata"]["aita"].get("blank_sha256")
+              for c in student_nb["cells"]}
+    await store.put_release(course_handle, body.assignment_id, {
+        "version": doc["version"], "format": assignment.format, "notebook": student_nb,
+        "items": fmt_items.items(segs),
+        "cells": [{"cell_id": sg.cell_id, "item_id": sg.item_id, "role": sg.role, "sha256": sg.sha256,
+                   "blank_sha256": blanks.get(sg.cell_id)} for sg in segs],
+        "created_at": now,
+    })
 
     v1 = bridge.v1_rubric(assignment, active=status == "published")
     await store.put_v1_notebook(course_handle, body.assignment_id, {**v1, "last_updated": now})
     bridge.cache_notebook(course_handle, body.assignment_id, v1)
 
     return {**_summary(doc), "warnings": _warnings(assignment),
-            "questions": [{"id": q.id, "points": q.points, "kind": q.kind} for q in assignment.questions]}
+            "questions": [{"id": q.id, "points": q.points, "kind": q.kind} for q in assignment.questions],
+            "items": fmt_items.items(segs)}
 
 
 @router.get("")
@@ -120,6 +137,24 @@ async def get_assignment(course_handle: str, assignment_id: str,
     if access.role in _STAFF:
         return {**_summary(doc), "assignment": doc["assignment"]}
     return _student_view(doc)
+
+
+@router.get("/{assignment_id}/notebook")
+async def student_notebook(course_handle: str, assignment_id: str,
+                           access: CourseAccess = Depends(require_course_role("student")),
+                           store: Store = Depends(get_store)):
+    """The stamped student notebook (ARCHITECTURE §15.2): solutions blanked,
+    every cell tagged with ``metadata.aita = {item_id, role, cell_id}``."""
+    doc = await store.get_assignment(course_handle, assignment_id)
+    if doc is None or (access.role not in _STAFF and doc.get("status") not in ("published", "closed")):
+        raise HTTPException(404, f"Assignment '{assignment_id}' not found.")
+    rel = await store.get_release(course_handle, assignment_id)
+    if rel is None:
+        raise HTTPException(404, "This assignment was uploaded before stamped notebooks existed; re-upload it.")
+    nb = rel["notebook"]
+    nb.setdefault("metadata", {}).setdefault("aita", {}).update(
+        {"course_handle": course_handle, "assignment_id": assignment_id, "version": rel.get("version")})
+    return nb
 
 
 @router.patch("/{assignment_id}")

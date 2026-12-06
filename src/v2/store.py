@@ -12,6 +12,7 @@ collection read instead of a scan.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 from typing import Any
 
@@ -340,3 +341,34 @@ class Store:
         ref = self._course(ch).collection("Students").document(norm_email(email)) \
             .collection("Notebooks").document(nb_id)
         await ref.set(data, merge=list(data))
+
+    # -- stamped student notebook and workspaces (ARCHITECTURE §15.2) ----------
+
+    def _release(self, ch: str, aid: str):
+        return self._assignment(ch, aid).collection("release").document("current")
+
+    async def put_release(self, ch: str, aid: str, data: dict) -> None:
+        await self._release(ch, aid).set(data)
+
+    async def get_release(self, ch: str, aid: str) -> dict | None:
+        return await self._get(self._release(ch, aid))
+
+    def _workspace(self, ch: str, aid: str, email: str):
+        return self._course(ch).collection("workspaces").document(f"{aid}__{norm_email(email)}")
+
+    async def get_workspace(self, ch: str, aid: str, email: str) -> dict | None:
+        return await self._get(self._workspace(ch, aid, email))
+
+    async def put_workspace(self, ch: str, aid: str, email: str, data: dict) -> None:
+        await self._workspace(ch, aid, email).set(data)
+
+    async def put_cell_contents(self, ch: str, aid: str, email: str, contents: dict[str, dict]) -> None:
+        """Content-addressed cell contents: one document per distinct sha256."""
+        coll = self._workspace(ch, aid, email).collection("contents")
+        for sha, data in contents.items():
+            await coll.document(sha).set(data)
+
+    async def get_cell_contents(self, ch: str, aid: str, email: str, shas: list[str]) -> dict[str, dict]:
+        coll = self._workspace(ch, aid, email).collection("contents")
+        docs = await asyncio.gather(*(self._get(coll.document(s)) for s in shas))
+        return {s: d for s, d in zip(shas, docs, strict=True) if d is not None}

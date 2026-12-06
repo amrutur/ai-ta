@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from platform_config import get as cfg
-from v2 import grading, usage
+from v2 import grading, usage, workspace
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.llm import LLM, Retriever, get_llm, get_retriever
 from v2.schemas import GradeRelease, GradeRun, SubmissionCreate
@@ -65,27 +65,38 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
     if doc.get("status") == "closed" and not staff:
         raise HTTPException(403, "Submissions for this assignment are closed.")
     assignment = Assignment.from_dict(doc["assignment"])
-    try:
-        nb = trim_notebook(body.notebook, max_text_chars=cfg().storage.submission_output_chars, max_image_bytes=0)
-        found = extract_responses(nb, assignment)
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(422, f"Could not read the notebook: {type(e).__name__}") from None
-
     lim = cfg().storage
+    found: dict[str, dict] = {}
+    if body.from_workspace:
+        ws = await store.get_workspace(course_handle, assignment_id, principal.email)
+        if ws is None:
+            raise HTTPException(404, "You have no saved work for this assignment yet.")
+        found = await workspace.answers(store, course_handle, assignment_id, principal.email, ws)
+        source_sha = f"ws:{ws['rev']}"
+    else:
+        try:
+            nb = trim_notebook(body.notebook, max_text_chars=lim.submission_output_chars, max_image_bytes=0)
+            found = {qid: {"text": r.text, "outputs_text": r.outputs.text, "outputs_error": r.outputs.error}
+                     for qid, r in extract_responses(nb, assignment).items()}
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(422, f"Could not read the notebook: {type(e).__name__}") from None
+        source_sha = hashlib.sha256(json.dumps(body.notebook, sort_keys=True, default=str).encode()).hexdigest()
+
     responses = {
-        qid: {"text": _cut(r.text, lim.submission_answer_chars),
-              "outputs_text": _cut(r.outputs.text, lim.submission_output_chars),
-              "outputs_error": _cut(r.outputs.error, lim.submission_output_chars // 4)}
+        qid: {"text": _cut(r["text"], lim.submission_answer_chars),
+              "outputs_text": _cut(r["outputs_text"], lim.submission_output_chars),
+              "outputs_error": _cut(r["outputs_error"], lim.submission_output_chars // 4)}
         for qid, r in found.items()
     }
-    answered = [q.id for q in assignment.questions if q.id in found and not found[q.id].is_blank]
+    answered = [q.id for q in assignment.questions
+                if q.id in found and (found[q.id]["text"].strip() or found[q.id]["outputs_text"].strip())]
     blank = [q.id for q in assignment.questions if q.id not in answered]
     prev = await store.get_submission(course_handle, assignment_id, principal.email) or {}
     sub = {
         "student": principal.email, "attempt": int(prev.get("attempt") or 0) + 1,
         "submitted_at": utcnow(), "client": body.client, "status": "submitted",
         "assignment_version": doc.get("version", 1),
-        "notebook_sha256": hashlib.sha256(json.dumps(body.notebook, sort_keys=True, default=str).encode()).hexdigest(),
+        "notebook_sha256": source_sha, "from_workspace": body.from_workspace,
         "responses": responses, "answered": answered, "blank": blank, "grade": None,
     }
     if len(json.dumps(sub, default=str).encode()) > lim.max_submission_bytes:

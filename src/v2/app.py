@@ -15,6 +15,7 @@ from v2 import (
     routes_submissions,
     routes_threads,
     routes_usage,
+    routes_workspace,
 )
 
 
@@ -28,4 +29,5 @@ def build_router() -> APIRouter:
     router.include_router(routes_threads.router)
     router.include_router(routes_submissions.router)
     router.include_router(routes_usage.router)
+    router.include_router(routes_workspace.router)
     return router

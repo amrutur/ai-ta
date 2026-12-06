@@ -370,27 +370,53 @@ In the Phase 4 protocol, a client sends the whole (trimmed) notebook with every 
 - Instructor images are discarded at upload, so the tutor never sees them.
 - The tutor cannot see the student's earlier parts (for example part (a) while helping with part (b)) without the client resending them.
 
-### 15.2 Incremental workspace sync
+### 15.2 Items, stamped notebooks and incremental workspace sync
 
-The server keeps a **workspace** per (student, assignment):
-- a manifest `{cell_id: sha256}`;
-- a revision number;
-- cell contents, stored by hash: small text in Firestore, large outputs and media as blobs (§15.3).
+**Items.** At publish, the server segments the instructor notebook (`aita_format.segment`).
+- Every cell gets an **item id** and a **role**:
+  - a question's cells belong to the item named by the question id;
+  - material before the first question belongs to `_preamble`;
+  - roles are `instruction`, `context`, `prompt`, `answer`, `test` and `marker`.
+- Items are the unit everything else refers to: snapshots, grading, the interaction log, metrics, and the nodes of the content graph (§16).
+- An instructor can name items explicitly with cell metadata `aita.item_id`. That is how instruction-only nodes get stable ids.
 
-Clients send only cells that differ from the instructor's released notebook and from the last revision the server acknowledged:
+**Stamped student notebook.** `GET /v2/courses/{ch}/assignments/{aid}/notebook` returns the student version of the notebook, built by the server:
+- solutions are blanked;
+- tests and format markers are removed;
+- instructor outputs are kept on instruction cells;
+- each cell is stamped with `metadata.aita = {item_id, role, cell_id}` and a stable nbformat cell `id`;
+- non-answer cells are marked `editable: false, deletable: false`.
+
+Answers in a stamped notebook are found by their stamps, not by text alignment, so a student who edits a prompt, reorders cells or adds scratch cells is still read correctly. Cells a student adds carry no stamp; clients attribute them to the item of the nearest stamped cell above. Notebooks distributed by other means (nbgrader, Otter, a v1 Colab link) fall back to format markers and alignment.
+
+**Workspace.** The server keeps a **workspace** per (student, assignment):
+- a revision number, and the ordered list of the student's cells, each `{cell_id, item_id, role, sha256}`;
+- the content of answer and scratch cells, keyed by hash: source, cell type, and text outputs. Images arrive with step 3 as blob references.
+- the items delivered to the student (the whole notebook for a static assignment; the visited nodes in §16).
+
+Clients send only cells whose hash differs from the last revision the server acknowledged:
 
 ```json
-{"message": "...", "question_id": "q3b", "base_rev": 41,
- "cells": [{"id": "c17", "sha256": "…", "source": "…", "outputs": [{"blob": "sha256:…", "mime": "image/png"}]}]}
+{"base_rev": 41,
+ "cells": [{"cell_id": "c17", "item_id": "q3b", "role": "answer", "cell_type": "code",
+            "source": "…", "outputs_text": "…", "outputs_error": ""}],
+ "removed": ["c19"],
+ "order": ["c1", "c2", "…", "c17", "c18"]}
 ```
 
-- **Cell identity:** the nbformat 4.5 cell `id` where the environment keeps it (Colab keeps its own per-cell id in metadata); otherwise content hash plus position.
-- **Instructor cells are never uploaded:** at publish time the server records their ids and hashes.
-- **Mismatch:** on a `base_rev` mismatch the server answers `409 resync`, and the client sends the full manifest once.
-- **Question mapping:** at publish, the server also returns which cell ids belong to which question. Thin clients, such as the TypeScript JupyterLab extension, can then send just those cells without porting `aita_format`.
-- **Prior work:** because the server holds the workspace, the tutor prompt can include the student's earlier answers to related parts (truncated) at no client cost.
+- **Content hash:** `sha256(source + "\0" + outputs_text + "\0" + outputs_error)`. The server computes it; clients compute the same value to decide which cells changed. Contents are stored once per hash, so re-sending identical content is free.
+- **Ordering:** `order` (optional) lists every workspace cell id exactly once, in notebook order; anything else is a 422. Without it, existing cells keep their order and new cells are appended.
+- **Cells without a stamp:** a sent cell with no `item_id` keeps its previous attribution, or becomes `role: "scratch"` and belongs to the nearest stamped answer cell above it.
+- **Placeholders:** an answer cell still holding its released placeholder counts as blank.
+- **Revisions:** a sync that changes nothing does not bump `rev`.
+- **Mismatch:** if `base_rev` does not match, the server answers 409 with the current revision, and the client sends a full snapshot (`"full": true`).
+- **Piggybacking:** a tutor message can carry the same `workspace` object, so one request per turn both syncs and asks.
 
-The Phase 4 `notebook` field stays as a fallback for simple clients.
+**Tutor context from the workspace.**
+- The answer to the thread's item is all its answer and scratch cells, in order.
+- The prompt's volatile tail also includes the student's answers to the preceding items, truncated (`tutor.prior_items` and `tutor.prior_item_chars` in platform-config.yaml). This lets the tutor see part (a) while helping with part (b).
+
+**Submissions** can be made from the workspace (`{"from_workspace": true}`), with no notebook upload. The Phase 4 `notebook` fields stay as a fallback for simple clients.
 
 ### 15.3 Content-addressed blob store
 
@@ -463,3 +489,90 @@ Per message, the server does:
 - a bounded read of the last 20 turns (not the whole thread).
 
 Course, org and platform settings and the parsed assignment are cached in process for 30–60 seconds (keyed by assignment version), and invalidated by writes in the same process. Membership and quota counters are always read fresh, so removals and budgets take effect immediately.
+
+## 16. Adaptive delivery: a content graph (design; built after the JupyterLab panel)
+
+Goal: the instructor designs the content once, as a **graph of items**, and the server decides which item each student sees next, based on that student's responses as analysed by the tutor. Only what gets *served* is adapted; the content itself is authored and approved in advance. A linear notebook is the special case of a graph that is a single chain, and is how every existing assignment is represented.
+
+### 16.1 Content model
+
+- **Nodes are items (§15.2):** an ordered group of cells with an `item_id`, a kind and metadata.
+  - **Kinds:** `instruction` (explanation, demo code), `question` (prompt, answer region, rubric, points, objectives), `practice` (ungraded question), `checkpoint` (a short question used for routing).
+  - Items are authored in a notebook like today, one item per question plus `aita.item_id` metadata for instruction items. Variants of an item (§14 item bank) are alternative nodes, approved by the instructor.
+- **Edges are directed**, listed per node in order:
+
+  ```yaml
+  # notebook metadata aita.graph, or a sidecar graph.yaml uploaded with the notebook
+  entry: intro
+  nodes:
+    intro:  {next: [{to: q1}]}
+    q1:     {next: [{to: q2, when: "correctness >= 0.8"},
+                    {to: q1_remedial, when: "turns >= 6 or 'sign error' in misconceptions"},
+                    {to: q1_hint, choose: tutor, why: "student is partly right but stuck on the method"},
+                    {to: q2}]}               # default
+    q1_remedial: {next: [{to: q1}], max_visits: 2}
+  ```
+
+- **Guards (`when`)** are a small, safe expression language, not code. They are evaluated over the student's metrics for the current item (§16.3), such as `correctness`, `turns`, `attempts`, `time_s`, `hint_level_max`, `misconceptions` and `objectives`, and over per-objective mastery once that exists.
+- **Edges marked `choose: tutor`** form a candidate set. When several are eligible, the tutor (utility role, structured output) picks one, given the item's history, the instructor's `why` texts and the assessments. It can only choose among edges the instructor defined, never invent content. It records a short rationale.
+- **Edge order:**
+  1. The first matching guarded edge wins.
+  2. Otherwise the tutor chooses among the `choose: tutor` edges.
+  3. Otherwise the unguarded default edge applies.
+- **Validation at publish:**
+  - every edge target exists;
+  - every node is reachable from `entry`;
+  - every node has a default edge or is terminal;
+  - cycles have `max_visits`;
+  - graded items reachable on some paths but not others are flagged to the instructor (fairness).
+- **Versioning:** a student's path pins the assignment version it started on.
+
+### 16.2 Delivery
+
+- **Path:** each student has a path in the workspace: a list of visits `{item_id, version, delivered_at, left_at, edge, chooser: guard|tutor|default, rationale}`.
+- **Advancing:** `POST /v2/courses/{ch}/assignments/{aid}/advance` (the student finished or wants to move on, typically after a check of their answer) evaluates the current node's edges and returns the next item's cells. The same `cells` event can appear in a tutor stream when the tutor's answer concludes the item: `{"type": "cells", "op": "insert", "after": "<cell id>", "item_id": "q1_remedial", "cells": [...]}`.
+- **Delivered cells** are stamped exactly like the static notebook (§15.2), so sync, snapshots and grading work unchanged.
+- **Clients:**
+  - **JupyterLab:** inserts real cells.
+  - **VS Code:** the same, later.
+  - **Colab:** has no cell-insertion API. Served items are shown and answered inside the chat widget, and answers are stored in the workspace.
+  - **Static mode:** clients that request the whole notebook keep getting it.
+- **Safety:** only instructor-approved items are served as executable cells. Anything the tutor writes live remains Markdown in the panel.
+
+### 16.3 Raw metrics (always preserved)
+
+Raw metrics are computed per student and per item visit from the interaction log, which stays the source of truth, and materialised in `courses/{ch}/assignments/{aid}/progress/{email}`:
+- **Time:** delivery to leaving the item, plus active time from client focus and edit heartbeats, with idle gaps capped.
+- **Interaction:** number of tutor turns and of answer revisions (distinct snapshot hashes); highest hint level received; misconceptions seen; whether the answer changed after a hint.
+- **Correctness:** correctness of the final answer (rubric grade when graded; otherwise the last hidden assessment); correctness trajectory across turns.
+- **Coverage:** the set and sequence of items covered, revisits, and the edges taken with their chooser and rationale.
+
+Metrics are never overwritten by scoring. They can be exported (BigQuery, §14) and recomputed from the log if their definitions change.
+
+### 16.4 Pluggable scoring models
+
+Turning raw metrics into a score is a separate, replaceable module:
+
+```python
+class ScoringModel(Protocol):
+    name: str
+    def score(self, graph, path, metrics, grades, params) -> Score: ...
+        # Score: raw, max, normalized, components[{name, value, weight}], explanation
+```
+
+- **Selection:** the instructor selects a model and its parameters per assignment (`scoring: {model: rubric_sum, params: {...}}`).
+- **Built-in models:**
+  - `rubric_sum`: today's behaviour, normalised over the graded items actually served;
+  - `mastery`: weighted per-objective correctness;
+  - `completion`;
+  - `weighted`: a linear combination of named metrics with instructor weights and caps.
+- **Where models come from:** installed by the platform as Python entry points (`aita.scoring_models`); instructors choose and configure, they never upload code.
+- **Recomputation:** scores are derived data, recomputed whenever the model or its parameters change. The released, normalised score is what goes to the LMS (AGS).
+
+### 16.5 What v2 builds now so this needs no redesign
+
+- Item ids and roles, the stamped notebook, and item-keyed workspaces (step 2).
+- The reserved `cells` stream event and the `path` field on workspaces.
+- `next_activity()` (§14) becomes the graph policy entry point.
+- Learning objectives and the hidden assessment supply the guard inputs.
+- Grading already records per-item marks, and the interaction log keeps every turn with its snapshot.

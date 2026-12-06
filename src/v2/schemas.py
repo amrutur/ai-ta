@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 _AID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -103,16 +103,49 @@ class ThreadOpen(BaseModel):
 _CLIENTS = Literal["jupyterlab", "colab", "jupyter", "vscode", "mcp", "api"]
 
 
+_CELL_ID = r"^[A-Za-z0-9_-]{1,64}$"
+_CELL_ROLES = Literal["instruction", "context", "prompt", "answer", "placeholder", "test", "marker", "chat",
+                      "scratch"]
+
+
+class WorkspaceCell(BaseModel):
+    cell_id: str = Field(pattern=_CELL_ID)
+    item_id: str | None = Field(default=None, max_length=200, description="From metadata.aita; omit for added cells")
+    role: _CELL_ROLES | None = None
+    cell_type: Literal["code", "markdown", "raw"] = "code"
+    source: str = ""
+    outputs_text: str = ""
+    outputs_error: str = ""
+
+
+class WorkspaceSync(BaseModel):
+    """Incremental workspace update (ARCHITECTURE §15.2): only changed cells."""
+    base_rev: int = Field(default=0, ge=0)
+    full: bool = Field(default=False, description="Replace the workspace (after a 409 resync)")
+    cells: list[WorkspaceCell] = Field(default_factory=list, max_length=2000)
+    removed: list[str] = Field(default_factory=list, max_length=2000)
+    order: list[str] | None = Field(default=None, description="All cell ids in notebook order, when it changed")
+
+
 class TutorMessage(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
+    workspace: WorkspaceSync | None = Field(
+        default=None, description="Changed cells since the last sync; preferred over `notebook`")
     notebook: dict[str, Any] | None = Field(
-        default=None, description="The student's live notebook (.ipynb JSON); used to snapshot their answer")
+        default=None, description="Fallback: the whole live notebook (.ipynb JSON)")
     client: _CLIENTS = "api"
 
 
 class SubmissionCreate(BaseModel):
-    notebook: dict[str, Any]
+    notebook: dict[str, Any] | None = None
+    from_workspace: bool = False
     client: _CLIENTS = "api"
+
+    @model_validator(mode="after")
+    def one_source(self):
+        if (self.notebook is None) == (not self.from_workspace):
+            raise ValueError("send either `notebook` or `from_workspace: true`")
+        return self
 
 
 class GradeRun(BaseModel):

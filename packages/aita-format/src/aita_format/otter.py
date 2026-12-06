@@ -23,7 +23,7 @@ import re
 import yaml
 
 from . import cells as C
-from .model import Assignment, Question, RubricComponent
+from .model import EPILOGUE, PREAMBLE, Assignment, Question, RubricComponent
 
 _FENCE = re.compile(r"^\s*```otter\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
 _DELIM = re.compile(r"^\s*#\s*(BEGIN|END)\s+(QUESTION|SOLUTION|TESTS|PROMPT)\b(.*)$", re.DOTALL)
@@ -72,18 +72,25 @@ def _solution_from_code(src: str) -> str:
     return "\n".join(lines).strip("\n")
 
 
-def read(nb) -> Assignment:
+def read(nb, tags: dict | None = None) -> Assignment:
+    """Parse questions. If *tags* is given, fill ``{cell_index: (item_id, role)}``."""
     questions: list[Question] = []
     pending_context: list[str] = []
+    pending_idx: list[int] = []
     preamble: str | None = None
     q: Question | None = None
     region = "prompt"  # within a question: prompt | solution | tests | student_prompt
     solution_cells: list[str] = []
     outputs = []
 
-    for cell in C.cells(nb):
+    def tag(i: int, item: str, role: str) -> None:
+        if tags is not None:
+            tags[i] = (item, role)
+
+    for idx, cell in enumerate(C.cells(nb)):
         d = _directive_text(cell)
         if d is not None:
+            tag(idx, q.id if q is not None else PREAMBLE, "marker")
             if _ASSIGNMENT_CONFIG.match(d):
                 continue
             m = _DELIM.match(d)
@@ -93,12 +100,16 @@ def read(nb) -> Assignment:
                 if not isinstance(cfg, dict) or "name" not in cfg:
                     raise ValueError("Otter BEGIN QUESTION cell must define 'name'")
                 ctx = "".join(pending_context)
+                for ci in pending_idx:
+                    tag(ci, PREAMBLE if preamble is None else str(cfg["name"]),
+                        "instruction" if preamble is None else "context")
+                tag(idx, str(cfg["name"]), "marker")
                 if preamble is None:
                     preamble, ctx = ctx, ""
                 q = Question(id=str(cfg["name"]), points=_points(cfg), prompt="", context=ctx,
                              kind="written" if cfg.get("manual") else "code",
                              objectives=[str(o) for o in (cfg.get("objectives") or [])])
-                pending_context, region, solution_cells, outputs = [], "prompt", [], []
+                pending_context, pending_idx, region, solution_cells, outputs = [], [], "prompt", [], []
             elif what == "QUESTION" and kind == "END" and q is not None:
                 q.response = "\n".join(s for s in solution_cells if s).strip("\n")
                 q.outputs = C.merge_outputs(outputs)
@@ -113,12 +124,15 @@ def read(nb) -> Assignment:
 
         if q is None:
             pending_context.append(C.source(cell))
+            pending_idx.append(idx)
             continue
         src = C.source(cell)
+        tag(idx, q.id, "answer")
         if region == "tests":
+            tag(idx, q.id, "test")
             q.tests.append(src)
         elif region == "student_prompt":
-            pass
+            tag(idx, q.id, "placeholder")  # what the released notebook shows instead of the solution
         elif region == "solution":
             solution_cells.append(src)
             if C.cell_type(cell) == "code":
@@ -130,8 +144,11 @@ def read(nb) -> Assignment:
             solution_cells.append(_solution_from_code(src))
             outputs.append(C.outputs(cell))
         elif region == "prompt":
+            tag(idx, q.id, "prompt")
             q.prompt += src
         else:
             solution_cells.append(src)
 
+    for ci in pending_idx:
+        tag(ci, EPILOGUE, "instruction")
     return Assignment(format="otter", questions=questions, preamble=preamble or "")

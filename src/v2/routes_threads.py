@@ -33,7 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from platform_config import get as cfg
-from v2 import cache, policy, tutor, usage
+from v2 import cache, policy, tutor, usage, workspace
 from v2.authz import (
     CourseAccess,
     Principal,
@@ -241,9 +241,24 @@ async def post_message(thread_id: str, body: TutorMessage,
             raise HTTPException(402, usage.QUOTA_EXHAUSTED_MESSAGE)
         _check_rate_limit(course, ch, principal.email)
 
+    # Where the student's answer comes from, in order of preference: a
+    # workspace sync in this message, the stored workspace, an uploaded
+    # notebook, the thread's last snapshot (ARCHITECTURE §15.2).
     snapshot = tutor.Snapshot.from_doc(thread.get("last_snapshot"))
     new_snapshot = False
-    if body.notebook is not None and question is not None:
+    prior: list[tuple[str, str]] = []
+    ws = None
+    if body.workspace is not None:
+        ws = await workspace.load(store, ch, aid, principal.email)
+        ws = await workspace.apply_sync(store, ch, aid, principal.email, ws, body.workspace)
+    elif body.notebook is None:
+        ws = await store.get_workspace(ch, aid, principal.email)
+    if ws is not None and question is not None:
+        answers = await workspace.answers(store, ch, aid, principal.email, ws)
+        snapshot = tutor.snapshot_from_workspace(answers, question.id, ws["rev"])
+        prior = tutor.prior_answers(assignment, question, answers)
+        new_snapshot = True
+    elif body.notebook is not None and question is not None:
         try:
             snapshot = tutor.snapshot_from_notebook(body.notebook, assignment, question.id)
             new_snapshot = True
@@ -253,7 +268,7 @@ async def post_message(thread_id: str, body: TutorMessage,
     _claim(thread_id)
     n = int(thread.get("turn_count") or 0) + 1
     ctx = _TurnContext(store, llm, retriever, principal.email, course, ch, aid, thread, assignment,
-                       question, snapshot, new_snapshot, body, n, staff, quota)
+                       question, snapshot, new_snapshot, body, n, staff, quota, prior)
     return StreamingResponse(ctx.run(), media_type="application/x-ndjson")
 
 
@@ -262,12 +277,12 @@ class _TurnContext:
     """State of one tutor turn; ``run`` is the NDJSON stream body."""
 
     def __init__(self, store, llm, retriever, email, course, ch, aid, thread, assignment, question,
-                 snapshot, new_snapshot, body, n, staff, quota):
+                 snapshot, new_snapshot, body, n, staff, quota, prior=None):
         self.store, self.llm, self.retriever = store, llm, retriever
         self.thread = thread
         self.email, self.course, self.ch, self.aid, self.tid = email, course, ch, aid, thread["thread_id"]
         self.assignment, self.question = assignment, question
-        self.snapshot, self.new_snapshot = snapshot, new_snapshot
+        self.snapshot, self.new_snapshot, self.prior = snapshot, new_snapshot, prior or []
         self.body, self.n, self.staff, self.quota = body, n, staff, quota
 
     def _event_base(self) -> dict:
@@ -285,7 +300,8 @@ class _TurnContext:
                     self._thread_rag(),
                 )
                 system, messages = tutor.build_tutor_request(
-                    self.course, self.assignment, self.question, turns, self.snapshot, self.body.message, rag)
+                    self.course, self.assignment, self.question, turns, self.snapshot, self.body.message, rag,
+                    self.prior)
                 stream = self.llm.stream("tutor", system, messages, preferred=self.course.get("ai_model") or None)
                 async for ev in _with_heartbeat(stream, cfg().tutor.heartbeat_s):
                     if ev is None:

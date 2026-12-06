@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 
 from . import cells as C
-from .model import Assignment, Outputs, Question, Response
+from .model import EPILOGUE, PREAMBLE, Assignment, Outputs, Question, Response
 
 _BEGIN_END = re.compile(r"^[ \t]*#{2,3}[ \t]*(BEGIN|END)[ \t]+(SOLUTION|HIDDEN TESTS)[ \t]*$", re.MULTILINE)
 _PLACEHOLDERS = re.compile(
@@ -55,17 +55,24 @@ def _is_task(m: dict) -> bool:
     return bool(m.get("task"))
 
 
-def _parse(nb) -> tuple[list[Question], str]:
+def _parse(nb, tags: dict | None = None) -> tuple[list[Question], str]:
+    """Parse questions. If *tags* is given, fill ``{cell_index: (item_id, role)}``."""
     questions: list[Question] = []
     pending: list[dict] = []  # plain cells since the previous question
+    pending_idx: list[int] = []
     preamble = None
     current: Question | None = None
     current_is_task = False
     task_outputs: list[Outputs] = []
 
+    def tag(i: int, item: str, role: str) -> None:
+        if tags is not None:
+            tags[i] = (item, role)
+
     def start_question(cell, m, prompt_from_pending=True) -> Question:
-        nonlocal pending, preamble
+        nonlocal pending, pending_idx, preamble
         prompt, context = "", ""
+        md_idx = None
         if prompt_from_pending:
             md_idx = max((i for i, c in enumerate(pending) if C.cell_type(c) == "markdown"), default=None)
             if md_idx is not None:
@@ -73,10 +80,19 @@ def _parse(nb) -> tuple[list[Question], str]:
                 context = "".join(C.source(c) for c in pending[:md_idx])
             else:
                 context = "".join(C.source(c) for c in pending)
+        first = preamble is None
+        qid = str(m.get("grade_id"))
+        for j, ci in enumerate(pending_idx):
+            if j == md_idx:
+                tag(ci, qid, "prompt")
+            elif first and (md_idx is None or j < md_idx):
+                tag(ci, PREAMBLE, "instruction")
+            else:
+                tag(ci, qid, "context")
         if preamble is None:
             preamble = context
             context = ""
-        pending = []
+        pending, pending_idx = [], []
         return Question(
             objectives=C.objectives(cell),
             id=str(m.get("grade_id")),
@@ -85,12 +101,13 @@ def _parse(nb) -> tuple[list[Question], str]:
             context=context,
         )
 
-    for cell in C.cells(nb):
+    for idx, cell in enumerate(C.cells(nb)):
         m = meta(cell)
         if m and _is_task(m):
             if current_is_task and current is not None:
                 current.outputs = C.merge_outputs(task_outputs)
             current = start_question(cell, m, prompt_from_pending=False)
+            tag(idx, current.id, "prompt")
             current.prompt = C.source(cell)
             current.context = "".join(C.source(c) for c in pending)
             questions.append(current)
@@ -101,6 +118,7 @@ def _parse(nb) -> tuple[list[Question], str]:
                 current.outputs = C.merge_outputs(task_outputs)
             current_is_task = False
             current = start_question(cell, m)
+            tag(idx, current.id, "answer")
             current.kind = "code" if C.cell_type(cell) == "code" else "written"
             current.response = clean_response(C.source(cell))
             current.outputs = C.outputs(cell)
@@ -108,11 +126,13 @@ def _parse(nb) -> tuple[list[Question], str]:
             continue
         if m and _is_test(m):
             if current is not None and not current_is_task:
+                tag(idx, current.id, "test")
                 current.tests.append(C.source(cell))
                 current.points += float(m.get("points") or 0)
             elif current is None:
                 # Test with no preceding answer cell: treat as a standalone question.
                 current = start_question(cell, m)
+                tag(idx, current.id, "test")
                 current.kind = "code"
                 current.tests.append(C.source(cell))
                 questions.append(current)
@@ -124,14 +144,19 @@ def _parse(nb) -> tuple[list[Question], str]:
                 current.outputs = C.merge_outputs(task_outputs)
                 current_is_task = False
                 pending.append(cell)
+                pending_idx.append(idx)
                 continue
+            tag(idx, current.id, "answer")
             current.response += C.source(cell) + "\n"
             if C.cell_type(cell) == "code":
                 current.kind = "code"
                 task_outputs.append(C.outputs(cell))
             continue
         pending.append(cell)
+        pending_idx.append(idx)
 
+    for ci in pending_idx:  # material after the last question
+        tag(ci, EPILOGUE, "instruction")
     if current_is_task and current is not None:
         current.outputs = C.merge_outputs(task_outputs)
     for q in questions:

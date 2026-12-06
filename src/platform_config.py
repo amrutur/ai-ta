@@ -68,6 +68,8 @@ class Tutor(_Section):
     busy_timeout_s: float = Field(gt=0)
     rate_limit_window_s: int = Field(gt=0)
     assessment_enabled: bool
+    prior_items: int = Field(ge=0)
+    prior_item_chars: int = Field(ge=0)
 
 
 class Grading(_Section):
@@ -80,6 +82,10 @@ class Storage(_Section):
     max_submission_bytes: int = Field(gt=0, le=1_000_000)
     submission_answer_chars: int = Field(gt=0)
     submission_output_chars: int = Field(gt=0)
+    max_release_bytes: int = Field(gt=0, le=1_000_000)
+    workspace_max_cells: int = Field(gt=0)
+    workspace_cell_chars: int = Field(gt=0)
+    workspace_output_chars: int = Field(gt=0)
 
 
 class Cache(_Section):

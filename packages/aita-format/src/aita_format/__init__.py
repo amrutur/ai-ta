@@ -13,15 +13,17 @@ Notebooks are plain ``dict`` (parsed .ipynb JSON); Colab's
 
 from __future__ import annotations
 
-from . import align, legacy, nbgrader, otter
+from . import align, items, legacy, nbgrader, otter
 from .cells import trim_notebook
+from .items import CellSeg, is_stamped, release, segment, stamped_responses
 from .legacy import FormatError
-from .model import Assignment, Image, Outputs, Question, Response, RubricComponent
+from .model import EPILOGUE, PREAMBLE, Assignment, Image, Outputs, Question, Response, RubricComponent
 
 __all__ = [
     "Assignment", "Image", "Outputs", "Question", "Response", "RubricComponent",
     "FormatError", "FORMATS", "detect_format", "read_assignment", "extract_responses",
-    "trim_notebook",
+    "trim_notebook", "items", "CellSeg", "segment", "release", "is_stamped", "stamped_responses",
+    "PREAMBLE", "EPILOGUE",
 ]
 
 FORMATS = ("nbgrader", "otter", "legacy")
@@ -61,10 +63,14 @@ def read_assignment(nb, format: str | None = None) -> Assignment:
 def extract_responses(nb, assignment: Assignment) -> dict:
     """Return ``{question_id: Response}`` for a student notebook.
 
-    Uses the format's own markers when the student notebook still has them
-    (legacy markers, nbgrader metadata) and falls back to prompt alignment
-    for any question not found that way (always the case for Otter).
+    A notebook released by the server (``release``) is read from its
+    ``metadata.aita`` stamps only. Otherwise the format's own markers are
+    used when the student notebook still has them (legacy markers, nbgrader
+    metadata), with prompt alignment for any question not found that way
+    (always the case for Otter).
     """
+    if is_stamped(nb):
+        return stamped_responses(nb, assignment)
     found: dict = {}
     fmt = detect_format(nb)
     if fmt == "nbgrader":

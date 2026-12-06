@@ -105,6 +105,26 @@ def snapshot_from_notebook(nb: dict, assignment: Assignment, question_id: str) -
     )
 
 
+def snapshot_from_workspace(answers: dict[str, dict], question_id: str, rev: int) -> Snapshot:
+    """Snapshot of one item from ``workspace.answers`` (no notebook upload needed)."""
+    a = answers.get(question_id)
+    if a is None:
+        return Snapshot(notebook_sha256=f"ws:{rev}", found=False)
+    return Snapshot(answer_text=a["text"], outputs_text=a["outputs_text"], outputs_error=a["outputs_error"],
+                    notebook_sha256=f"ws:{rev}", answer_sha256=_sha(a["text"]))
+
+
+def prior_answers(assignment: Assignment, question: Question | None,
+                  answers: dict[str, dict]) -> list[tuple[str, str]]:
+    """The student's non-blank answers to the questions just before *question*."""
+    if question is None or _t().prior_items <= 0:
+        return []
+    ids = [q.id for q in assignment.questions]
+    k = ids.index(question.id) if question.id in ids else 0
+    out = [(qid, answers[qid]["text"]) for qid in ids[:k] if (answers.get(qid) or {}).get("text", "").strip()]
+    return [(qid, _cut(t, _t().prior_item_chars)) for qid, t in out[-_t().prior_items:]]
+
+
 # ---------------------------------------------------------------------------
 # Prompt assembly
 # ---------------------------------------------------------------------------
@@ -179,9 +199,13 @@ def question_block(assignment: Assignment, question: Question | None, rag: str =
     return "\n\n".join(sec)
 
 
-def current_message(question: Question | None, snapshot: Snapshot | None, message: str) -> Message:
-    """The volatile tail: the student's answer as of now, and their message."""
+def current_message(question: Question | None, snapshot: Snapshot | None, message: str,
+                    prior: list[tuple[str, str]] | None = None) -> Message:
+    """The volatile tail: earlier answers, the student's answer as of now, and their message."""
     sec: list[str] = []
+    if prior:
+        sec.append("{Student's answers to earlier questions are}\n"
+                   + "\n\n".join(f"Question {qid}: {text}" for qid, text in prior))
     if question is not None:
         if snapshot is None:
             sec.append("{Student's answer is} (not provided with this message)")
@@ -201,10 +225,10 @@ def current_message(question: Question | None, snapshot: Snapshot | None, messag
 
 def build_tutor_request(course: dict, assignment: Assignment, question: Question | None,
                         turns: list[dict], snapshot: Snapshot | None, message: str,
-                        rag: str = "") -> tuple[str, list[Message]]:
+                        rag: str = "", prior: list[tuple[str, str]] | None = None) -> tuple[str, list[Message]]:
     system = system_prompt(course) + "\n\n" + question_block(assignment, question, rag)
     msgs = history_messages(turns)
-    msgs.append(current_message(question, snapshot, message))
+    msgs.append(current_message(question, snapshot, message, prior))
     return system, msgs
 
 

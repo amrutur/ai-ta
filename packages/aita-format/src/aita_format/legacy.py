@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 
 from . import cells as C
-from .model import Assignment, Outputs, Question, Response, RubricComponent
+from .model import EPILOGUE, PREAMBLE, Assignment, Outputs, Question, Response, RubricComponent
 
 DEFAULT_MARKS = 10.0
 
@@ -60,17 +60,23 @@ def split_rubric(text: str) -> list[RubricComponent]:
     return comps
 
 
-def _parse(nb) -> tuple[list[Question], str]:
+def _parse(nb, tags: dict | None = None) -> tuple[list[Question], str]:
+    """Parse questions. If *tags* is given, fill ``{cell_index: (item_id, role)}``."""
     CONTEXT, QUESTION, ANSWER, BUTTON = range(4)
     state = CONTEXT
     context = ""
+    context_idx: list[int] = []
     preamble = None
     questions: dict[str, Question] = {}
     order: list[str] = []
     answer_outputs: dict[str, list[Outputs]] = {}
     current: Question | None = None
 
-    for cell in C.cells(nb):
+    def tag(i: int, item: str, role: str) -> None:
+        if tags is not None:
+            tags[i] = (item, role)
+
+    for idx, cell in enumerate(C.cells(nb)):
         text = C.source(cell)
         qm = QUESTION_RE.search(text)
         if qm:
@@ -78,6 +84,10 @@ def _parse(nb) -> tuple[list[Question], str]:
             if qid in questions:
                 raise FormatError(f"Question {qid} appears more than once")
             marks = float(qm.group(2)) if qm.group(2) else DEFAULT_MARKS
+            for ci in context_idx:
+                tag(ci, PREAMBLE if preamble is None else qid, "instruction" if preamble is None else "context")
+            context_idx = []
+            tag(idx, qid, "prompt")
             if preamble is None:
                 preamble = context
             current = Question(id=qid, points=marks, prompt=qm.group(3), context=context,
@@ -93,6 +103,7 @@ def _parse(nb) -> tuple[list[Question], str]:
             am = ANSWER_BODY_RE.search(text)
             body = am.group(1) if am else ""
             if state == QUESTION and current is not None:
+                tag(idx, current.id, "answer")
                 current.response = body
                 if C.cell_type(cell) == "code":
                     current.kind = "code"
@@ -100,11 +111,16 @@ def _parse(nb) -> tuple[list[Question], str]:
                 state = ANSWER
             else:
                 state = CONTEXT  # answer marker with no open question: ignore
+                context_idx.append(idx)
             continue
 
         cm = CHAT_RE.search(text)
         if cm:
             if current is not None:
+                tag(idx, current.id, "chat")
+                for ci in context_idx:
+                    tag(ci, current.id, "context")
+                context_idx = []
                 current.chat = cm.group(1).strip()
                 if context:
                     # Instructor notebooks: context cells directly before a chat
@@ -115,14 +131,18 @@ def _parse(nb) -> tuple[list[Question], str]:
             continue
 
         if BUTTON_RE.search(text) and not FUNC_DEF_RE.search(text):
+            tag(idx, current.id if current is not None else PREAMBLE, "marker")
             state = CONTEXT
             continue
 
         if state == CONTEXT:
             context += text
+            context_idx.append(idx)
         elif state == QUESTION and current is not None:
+            tag(idx, current.id, "prompt")
             current.prompt += text
         elif state == ANSWER and current is not None:
+            tag(idx, current.id, "answer")
             current.response += text
             if C.cell_type(cell) == "code":
                 current.kind = "code"
@@ -130,7 +150,10 @@ def _parse(nb) -> tuple[list[Question], str]:
         elif state == BUTTON:
             state = CONTEXT
             context = text
+            context_idx = [idx]
 
+    for ci in context_idx:
+        tag(ci, EPILOGUE if preamble is not None else PREAMBLE, "instruction")
     for qid in order:
         questions[qid].outputs = C.merge_outputs(answer_outputs[qid])
     return [questions[q] for q in order], preamble or ""

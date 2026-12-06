@@ -52,6 +52,8 @@ tutor:
   busy_timeout_s: 180          # a thread is "busy" (409) for at most this long
   rate_limit_window_s: 3600    # default window for a course's student_rate_limit
   assessment_enabled: true     # hidden per-turn assessment, unless a course turns it off
+  prior_items: 3               # the student's answers to this many preceding questions go in the prompt
+  prior_item_chars: 4000       # ... each truncated to this length
 
 grading:
   field_chars: 60000           # question / rubric / answer per scoring prompt
@@ -62,6 +64,10 @@ storage:
   max_submission_bytes: 900000
   submission_answer_chars: 50000 # per answer stored with a submission
   submission_output_chars: 20000
+  max_release_bytes: 900000      # stamped student notebook (text outputs only until the media store)
+  workspace_max_cells: 1000      # cells tracked per student workspace
+  workspace_cell_chars: 100000   # source of one synced cell
+  workspace_output_chars: 20000  # text outputs of one synced cell
 
 cache:
   # In-process cache of rarely-changing reads; writes in the same process

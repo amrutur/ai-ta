@@ -11,6 +11,10 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+# Item ids for instruction material outside any question (ARCHITECTURE §15.2).
+PREAMBLE = "_preamble"
+EPILOGUE = "_epilogue"
+
 
 @dataclass
 class Image:
