@@ -460,20 +460,33 @@ curl -s $STAGING_URL/v2/lti/jwks                                                
 
 Use `$STAGING_URL` everywhere (OAuth client, LMS tool form), because it is the URL in `AITA_PUBLIC_URL`. If the list does not include it, set the URL it does include with `--update-env-vars AITA_PUBLIC_URL=<url>,OAUTH_REDIRECT_URI=<url>/callback` and update the OAuth client.
 
-Then set up a platform-admin session and an org:
+Then set up a platform-admin session and an org.
 
-```bash
-# 1. Start the device flow; it prints a link: open it in a browser and sign in as ADMIN_EMAIL
-DEVICE=$(curl -s -X POST $STAGING_URL/v2/auth/device -H 'Content-Type: application/json' -d '{"client": "curl"}')
-echo "$DEVICE" | python -c 'import json,sys; print(json.load(sys.stdin)["verification_uri_complete"])'
-DEVICE_CODE=$(echo "$DEVICE" | python -c 'import json,sys; print(json.load(sys.stdin)["device_code"])')
-# 2. After approving in the browser, exchange the device code for a token
-export ADMIN_TOKEN=$(curl -s -X POST $STAGING_URL/v2/auth/token -d device_code=$DEVICE_CODE \
-  | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
-# 3. Create an org (active at once, because you are a platform admin)
-curl -s -X POST $STAGING_URL/v2/orgs -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H 'Content-Type: application/json' -d '{"org_id": "devorg", "name": "Dev org"}'
-```
+1. Start the device flow. This prints a sign-in link:
+
+   ```bash
+   DEVICE=$(curl -s -X POST $STAGING_URL/v2/auth/device -H 'Content-Type: application/json' -d '{"client": "curl"}')
+   echo "$DEVICE" | python -c 'import json,sys; print(json.load(sys.stdin)["verification_uri_complete"])'
+   DEVICE_CODE=$(echo "$DEVICE" | python -c 'import json,sys; print(json.load(sys.stdin)["device_code"])')
+   ```
+
+2. **Open the printed link in a browser.** Sign in with Google as `ADMIN_EMAIL`, press **Approve**, and wait for the "Connected" page. The next step fails with `KeyError: 'access_token'` if you skip this. The link is valid for a few minutes; if it expires, repeat step 1.
+
+3. Exchange the device code for a token:
+
+   ```bash
+   export ADMIN_TOKEN=$(curl -s -X POST $STAGING_URL/v2/auth/token -d device_code=$DEVICE_CODE \
+     | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+   ```
+
+   If it fails, run the `curl` without the pipe to see the error. `authorization_pending` means step 2 is not finished yet.
+
+4. Create an org. It is active at once, because you are a platform admin:
+
+   ```bash
+   curl -s -X POST $STAGING_URL/v2/orgs -H "Authorization: Bearer $ADMIN_TOKEN" \
+     -H 'Content-Type: application/json' -d '{"org_id": "devorg", "name": "Dev org"}'
+   ```
 
 Check media uploads and Vertex access against the staging bucket:
 
