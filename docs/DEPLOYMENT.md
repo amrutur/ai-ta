@@ -463,10 +463,12 @@ Use `$STAGING_URL` everywhere (OAuth client, LMS tool form), because it is the U
 Then set up a platform-admin session and an org:
 
 ```bash
-# 1. Start the device flow; open verification_uri_complete in a browser and sign in as ADMIN_EMAIL
-curl -s -X POST $STAGING_URL/v2/auth/device -H 'Content-Type: application/json' -d '{"client": "curl"}'
-# 2. After approving, exchange the device code for a token
-export ADMIN_TOKEN=$(curl -s -X POST $STAGING_URL/v2/auth/token -d device_code=<device_code> \
+# 1. Start the device flow; it prints a link: open it in a browser and sign in as ADMIN_EMAIL
+DEVICE=$(curl -s -X POST $STAGING_URL/v2/auth/device -H 'Content-Type: application/json' -d '{"client": "curl"}')
+echo "$DEVICE" | python -c 'import json,sys; print(json.load(sys.stdin)["verification_uri_complete"])'
+DEVICE_CODE=$(echo "$DEVICE" | python -c 'import json,sys; print(json.load(sys.stdin)["device_code"])')
+# 2. After approving in the browser, exchange the device code for a token
+export ADMIN_TOKEN=$(curl -s -X POST $STAGING_URL/v2/auth/token -d device_code=$DEVICE_CODE \
   | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 # 3. Create an org (active at once, because you are a platform admin)
 curl -s -X POST $STAGING_URL/v2/orgs -H "Authorization: Bearer $ADMIN_TOKEN" \
