@@ -23,7 +23,9 @@ jobs:
             requirements-dev.txt
 
       - name: Install dependencies
-        run: pip install -r requirements-dev.txt
+        run: |
+          pip install -r requirements-dev.txt
+          pip install -e packages/aita-client   # tests/v2/test_client_e2e.py drives it against the app
 
       # Blocking lint for code that is already clean (v2 and new modules).
       - name: Lint (blocking, clean paths)
@@ -41,3 +43,4 @@ jobs:
         run: |
           pip install -e packages/aita-format
           pytest packages/aita-format/tests -v --tb=short
+          pytest packages/aita-client/tests -v --tb=short

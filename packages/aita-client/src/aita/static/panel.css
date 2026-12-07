@@ -1,0 +1,47 @@
+/* Colours follow the notebook's theme: JupyterLab (--jp-*), then VS Code
+   (--vscode-*), then a light default (Colab, classic Notebook). */
+.aita-panel {
+  --aita-fg: var(--jp-ui-font-color1, var(--vscode-editor-foreground, #1f2328));
+  --aita-muted: var(--jp-ui-font-color2, var(--vscode-descriptionForeground, #57606a));
+  --aita-bg: var(--jp-layout-color0, var(--vscode-editor-background, #ffffff));
+  --aita-bg2: var(--jp-layout-color2, var(--vscode-textCodeBlock-background, #f6f8fa));
+  --aita-border: var(--jp-border-color1, var(--vscode-panel-border, #c9ced6));
+  --aita-accent: var(--jp-brand-color1, var(--vscode-button-background, #1f6feb));
+  --aita-link: var(--jp-content-link-color, var(--vscode-textLink-foreground, #0969da));
+  --aita-mine: color-mix(in srgb, var(--aita-accent) 12%, var(--aita-bg));
+  font: 13px/1.45 var(--jp-ui-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);
+  border: 1px solid var(--aita-border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  max-width: 900px;
+  color: var(--aita-fg);
+  background: var(--aita-bg);
+}
+.aita-panel a { color: var(--aita-link); }
+.aita-head { font-weight: 600; display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.aita-user { font-weight: 400; color: var(--aita-muted); }
+.aita-row { display: flex; gap: 6px; margin: 6px 0; align-items: stretch; }
+.aita-row select, .aita-row input, .aita-row textarea {
+  flex: 1; min-width: 0; font: inherit; padding: 4px 6px;
+  color: var(--aita-fg); background: var(--aita-bg); border: 1px solid var(--aita-border); border-radius: 4px;
+}
+.aita-log { max-height: 360px; overflow-y: auto; border-top: 1px solid var(--aita-border);
+  border-bottom: 1px solid var(--aita-border); padding: 4px 0; }
+.aita-turn { margin: 6px 0; }
+.aita-who { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--aita-muted); }
+.aita-student .aita-text { background: var(--aita-mine); }
+.aita-text { padding: 4px 8px; border-radius: 4px; overflow-wrap: anywhere; }
+.aita-text p { margin: .3em 0; }
+.aita-text pre, .aita-text code { background: var(--aita-bg2); }
+.aita-text pre { overflow-x: auto; padding: 6px; }
+.aita-notice { color: #6a4b00; background: #fff8e1; padding: 4px 8px; border-radius: 4px; margin: 6px 0; }
+.aita-error { color: #8a1c1c; background: #fdecec; padding: 4px 8px; border-radius: 4px; margin: 6px 0; }
+.aita-foot { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.aita-grade { color: var(--aita-muted); }
+.aita-feedback { margin: 4px 0 0 1.2em; padding: 0; }
+.aita-panel button { font: inherit; padding: 3px 10px; cursor: pointer; color: var(--aita-fg);
+  background: var(--aita-bg2); border: 1px solid var(--aita-border); border-radius: 4px; }
+.aita-panel button:disabled { opacity: .5; cursor: default; }
+.aita-panel .aita-primary { background: var(--aita-accent); color: #fff; border-color: var(--aita-accent); }
+.aita-panel .aita-link { background: none; border: none; color: var(--aita-link); padding: 0 4px; text-decoration: underline; }
+.aita-signin p { margin: 4px 0 8px; }

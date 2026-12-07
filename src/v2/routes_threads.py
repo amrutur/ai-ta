@@ -4,7 +4,7 @@ A thread is one conversation of one student about one question (or about the
 assignment in general). Clients open a thread, then POST messages to it; the
 reply streams back as NDJSON:
 
-    {"type": "start", "thread_id": ..., "turn": n}
+    {"type": "start", "thread_id": ..., "turn": n[, "workspace_rev": r]}
     {"type": "heartbeat"}                       while waiting for the model
     {"type": "delta", "text": "..."}            reply text, in order
     {"type": "done", "turn": n+1, "model": ..., "notice": ...}
@@ -300,6 +300,8 @@ async def post_message(thread_id: str, body: TutorMessage,
     n = int(thread.get("turn_count") or 0) + 1
     ctx = _TurnContext(store, llm, retriever, principal.email, course, ch, aid, thread, assignment,
                        question, snapshot, new_snapshot, body, n, staff, quota, prior, attachments, storage)
+    if body.workspace is not None:
+        ctx.workspace_rev = ws["rev"]  # the client's next sync builds on it
     return StreamingResponse(ctx.run(), media_type="application/x-ndjson")
 
 
@@ -317,6 +319,7 @@ class _TurnContext:
         self.attachments = attachments or []
         self.storage = storage
         self.body, self.n, self.staff, self.quota = body, n, staff, quota
+        self.workspace_rev: int | None = None
 
     def _event_base(self) -> dict:
         return {"org_id": usage.org_key(self.course), "course_handle": self.ch, "assignment_id": self.aid,
@@ -325,7 +328,10 @@ class _TurnContext:
 
     async def run(self):
         try:
-            yield _nd({"type": "start", "thread_id": self.tid, "turn": self.n})
+            start = {"type": "start", "thread_id": self.tid, "turn": self.n}
+            if self.workspace_rev is not None:
+                start["workspace_rev"] = self.workspace_rev
+            yield _nd(start)
             reply, model, use = "", None, None
             try:
                 turns, rag, figures = await asyncio.gather(

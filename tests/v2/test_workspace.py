@@ -40,6 +40,7 @@ def test_stamped_notebook_for_students(client):
     text = str(nb)
     assert RUBRIC_DOF not in text and RUBRIC_JAC not in text
     assert nb["metadata"]["aita"]["assignment_id"] == AID
+    assert nb["metadata"]["aita"]["server"] == "http://testserver"
     assert {c["metadata"]["aita"]["item_id"] for c in nb["cells"]} >= {"_preamble", "dof", "jac"}
     assert answer_cell(nb, "dof")["source"] == "YOUR ANSWER HERE"
     client.patch(f"/v2/courses/{CH}/assignments/{AID}", headers=bearer(PROF), json={"status": "draft"})

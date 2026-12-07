@@ -20,12 +20,13 @@ import json
 
 from aita_format import Assignment, FormatError, extract_media, inline_media, media_refs, read_assignment, release, trim_notebook
 from aita_format import items as fmt_items
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from platform_config import get as cfg
 from v2 import bridge, processor
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.blobstore import BlobStorage, get_blob_storage
+from v2.device_auth import public_base
 from v2.routes_blobs import USABLE, blob_path, limits_for
 from v2.schemas import AssignmentUpdate, AssignmentUpload
 from v2.store import Store, utcnow
@@ -184,7 +185,7 @@ async def get_assignment(course_handle: str, assignment_id: str,
 
 
 @router.get("/{assignment_id}/notebook")
-async def student_notebook(course_handle: str, assignment_id: str, inline: bool = True,
+async def student_notebook(course_handle: str, assignment_id: str, request: Request, inline: bool = True,
                            access: CourseAccess = Depends(require_course_role("student")),
                            store: Store = Depends(get_store),
                            storage: BlobStorage = Depends(get_blob_storage)):
@@ -207,7 +208,8 @@ async def student_notebook(course_handle: str, assignment_id: str, inline: bool 
         found = dict(zip(shas, data, strict=True))
         nb = inline_media(nb, found.get)
     nb.setdefault("metadata", {}).setdefault("aita", {}).update(
-        {"course_handle": course_handle, "assignment_id": assignment_id, "version": rel.get("version")})
+        {"server": public_base(request), "course_handle": course_handle, "assignment_id": assignment_id,
+         "version": rel.get("version")})
     return nb
 
 

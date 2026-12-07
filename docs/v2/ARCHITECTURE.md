@@ -296,6 +296,21 @@ It shows a question selector, a scrollable multi-turn conversation and an input 
 
 A per-question compatibility shim (`ta.show_teaching_assist_button(...)`) is kept, so v1 notebooks run unchanged while instructors migrate.
 
+**As built (phase 7, step 1).** `packages/aita-client` (import name `aita`):
+- `auth`: the device flow and LMS connect keys, with a per-server token cache in `~/.config/aita/credentials.json` (mode 0600).
+- `api.Client`: the v2 endpoints, plus streamed replies.
+- `env`: notebook access. Colab uses `get_ipynb`. Jupyter and VS Code use the saved file, with a reminder to save when it is older than the last cell run.
+- `workspace`: incremental sync, using the server's content hash and size cuts.
+- `session.Session`: UI-independent actions.
+- `widget.Panel`: the anywidget panel.
+- `compat`: the v1 shim. One panel per notebook, and later question buttons switch it to their question.
+
+Server additions made for the client:
+- The stamped notebook's `metadata.aita` names the `server`.
+- A message that carries a workspace sync returns `workspace_rev` in its `start` event, so the next sync builds on it.
+
+The panel follows the notebook's theme (JupyterLab and VS Code CSS variables). It renders markdown with raw HTML shown as text, and with only http(s) and mailto links. Network calls run on a worker thread; the notebook is read on the kernel's main thread, because Colab answers `get_ipynb` only there.
+
 ### 8.3 Plain Jupyter / VS Code (fallback until a VS Code panel exists)
 
 `aita-client` also runs in classic Notebook 7 and VS Code notebooks. It locates the notebook file through `__session__` / `JPY_SESSION_NAME` (Jupyter) or `__vsc_ipynb_file__` (VS Code), reads the saved file, and prompts the student to save if the file is older than their last cell run. It uses the same widget as Colab. A VS Code side-panel extension is a later phase; it reuses the server thread API unchanged.
