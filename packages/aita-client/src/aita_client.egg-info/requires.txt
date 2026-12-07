@@ -1,6 +1,0 @@
-httpx>=0.27
-aita-format>=0.1.0
-anywidget>=0.9
-
-[test]
-pytest>=8

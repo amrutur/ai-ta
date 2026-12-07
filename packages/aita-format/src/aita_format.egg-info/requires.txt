@@ -1,4 +1,0 @@
-pyyaml>=6
-
-[test]
-pytest>=8
