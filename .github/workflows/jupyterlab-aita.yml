@@ -37,7 +37,8 @@ jobs:
           node-version: "22"
 
       - name: Install JupyterLab and the client packages
-        run: pip install "jupyterlab>=4.5,<5" -e ../aita-format -e ../aita-client
+        # JupyterLab 4.5 pairs with @jupyterlab/galata ~5.5 (ui-tests/package.json); move them together.
+        run: pip install "jupyterlab>=4.5,<4.6" -e ../aita-format -e ../aita-client
 
       - name: Unit tests (jest)
         run: |
