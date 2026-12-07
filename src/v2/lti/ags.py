@@ -108,6 +108,25 @@ def score_payload(user_id: str, grade: dict | None) -> dict:
             "timestamp": now}
 
 
+# A platform rejects a score whose timestamp is not newer than the last one it
+# holds (AGS: "MUST NOT" process it; Moodle answers 409). Moodle compares whole
+# seconds, so a withdrawal sent within a second of the release is refused.
+CONFLICT_WAIT_S = 1.1
+_sleep = asyncio.sleep  # tests replace this
+
+
+async def _post_score(services: PlatformServices, reg: dict, lineitem: str, payload: dict, fresh):
+    """POST one score; on 409, wait past the platform's timestamp resolution and
+    send once more with a new timestamp (``fresh()`` rebuilds the payload)."""
+    r = await services.request(reg, [SCOPE_SCORE], "POST", scores_url(lineitem), json_body=payload,
+                               content_type=SCORE_CT)
+    if r.status_code == 409:
+        await _sleep(CONFLICT_WAIT_S)
+        r = await services.request(reg, [SCOPE_SCORE], "POST", scores_url(lineitem), json_body=fresh(),
+                                   content_type=SCORE_CT)
+    return r
+
+
 async def publish_grades(store: Store, services: PlatformServices, ch: str, aid: str,
                          students: list[str] | None = None) -> dict | None:
     """Post the current grade state of *students* (default: every submission)
@@ -156,9 +175,8 @@ async def publish_grades(store: Store, services: PlatformServices, ch: str, aid:
         async with sem:
             for ctx in targets:
                 try:
-                    r = await services.request(regs[ctx["reg_id"]], [SCOPE_SCORE], "POST",
-                                               scores_url(lineitems[ctx["key"]]), json_body=payload,
-                                               content_type=SCORE_CT)
+                    r = await _post_score(services, regs[ctx["reg_id"]], lineitems[ctx["key"]], payload,
+                                          lambda: score_payload(sub_id, sub.get("grade")))
                 except Exception as e:  # noqa: BLE001
                     error = f"{type(e).__name__}: {e}"[:300]
                     continue

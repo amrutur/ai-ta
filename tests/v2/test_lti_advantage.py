@@ -2,6 +2,7 @@
 service tokens, Deep Linking, AGS line items and scores, NRPS roster sync."""
 
 import asyncio
+import datetime as dt
 import json
 from urllib.parse import parse_qs, urlsplit
 
@@ -36,6 +37,8 @@ class MockLms:
         self.roster_pages = [[], []]
         self.fail_scores_for: set[str] = set()
         self.refuse_token = False
+        self.strict_timestamps = False      # Moodle: refuse a score not newer, in whole seconds
+        self.last_ts: dict[tuple[str, str], int] = {}
         self.requests: list[tuple[str, str]] = []
 
     def _auth(self, request, scope):
@@ -82,6 +85,11 @@ class MockLms:
             body = json.loads(request.content)
             if body["userId"] in self.fail_scores_for:
                 return httpx.Response(422, text="user not in course")
+            if self.strict_timestamps:
+                ts = int(dt.datetime.fromisoformat(body["timestamp"].replace("Z", "+00:00")).timestamp())
+                if ts <= self.last_ts.get((u.path, body["userId"]), -1):
+                    return httpx.Response(409, text="Refusing score with an earlier timestamp")
+                self.last_ts[(u.path, body["userId"])] = ts
             self.scores.append((url, body, request.headers["content-type"]))
             return httpx.Response(200)
         if path == NRPS:
@@ -262,6 +270,27 @@ def test_release_posts_scores_and_withdrawal_clears_them(client, platform, reg, 
     assert out["lms"]["sent"] == [a, b]
     assert all("scoreGiven" not in body and body["gradingProgress"] == "PendingManual" for _, body, _ in lms.scores)
     assert len(lms.lineitems) == 1                     # the recorded column is reused
+
+
+def test_score_refused_as_not_newer_is_resent_after_a_second(client, platform, reg, lms, course, fdb,
+                                                               monkeypatch):
+    # Moodle keeps score timestamps to the second: a withdrawal right after the
+    # release is refused with 409 until the clock moves on.
+    lms.strict_timestamps = True
+    clock = {"now": dt.datetime(2026, 12, 7, 2, 28, 38, 500000, tzinfo=dt.UTC)}
+    monkeypatch.setattr(ags, "utcnow", lambda: clock["now"])
+
+    async def sleep(s):
+        clock["now"] += dt.timedelta(seconds=s)
+    monkeypatch.setattr(ags, "_sleep", sleep)
+    a = student(client, platform, "stu-1", "a@iisc.ac.in")
+    graded(fdb, a, 7.5)
+    assert release(client)["lms"]["sent"] == [a]
+    clock["now"] += dt.timedelta(milliseconds=300)       # same second: 409, then +1.1 s
+    out = release(client, on=False)["lms"]
+    assert out["sent"] == [a] and not out["failed"]
+    assert [b["gradingProgress"] for _, b, _ in lms.scores] == ["FullyGraded", "PendingManual"]
+    assert lms.scores[1][1]["timestamp"] == "2026-12-07T02:28:39.900Z"
 
 
 def test_existing_lms_column_is_found_not_duplicated(client, platform, reg, lms, course, fdb):
