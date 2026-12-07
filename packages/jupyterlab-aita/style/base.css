@@ -1,0 +1,159 @@
+/* AI-TA side panel. Colours come from the JupyterLab theme. */
+.aita-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  overflow-y: auto;
+  min-width: 240px;
+  color: var(--jp-ui-font-color1);
+  background: var(--jp-layout-color1);
+  font-size: var(--jp-ui-font-size1);
+}
+
+.aita-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--jp-border-color2);
+}
+
+.aita-title {
+  font-weight: 600;
+  font-size: var(--jp-ui-font-size2);
+}
+
+.aita-user,
+.aita-muted,
+.aita-who,
+.aita-empty {
+  color: var(--jp-ui-font-color2);
+}
+
+.aita-message {
+  color: var(--jp-ui-font-color2);
+  padding: 8px 0;
+}
+
+.aita-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.aita-chat[hidden],
+.aita-signin[hidden],
+.aita-message[hidden],
+.aita-error[hidden],
+.aita-notice[hidden] {
+  display: none;
+}
+
+.aita-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.aita-select,
+.aita-input,
+.aita-key {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 4px 6px;
+  color: var(--jp-ui-font-color1);
+  background: var(--jp-input-background, var(--jp-layout-color0));
+  border: var(--jp-border-width) solid var(--jp-border-color1);
+  border-radius: 2px;
+}
+
+.aita-input {
+  resize: vertical;
+  font-family: var(--jp-ui-font-family);
+}
+
+.aita-log {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  border-top: 1px solid var(--jp-border-color2);
+  border-bottom: 1px solid var(--jp-border-color2);
+  padding: 4px 0;
+}
+
+.aita-turn {
+  margin: 6px 0;
+}
+
+.aita-who {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.aita-text {
+  padding: 2px 8px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.aita-student .aita-text {
+  white-space: pre-wrap;
+  background: var(--jp-layout-color2);
+}
+
+.aita-text .jp-RenderedMarkdown {
+  padding-right: 0;
+}
+
+.aita-live .aita-text::after {
+  content: '▌';
+  color: var(--jp-ui-font-color2);
+}
+
+.aita-error {
+  color: var(--jp-error-color1);
+  background: var(--jp-error-color3, transparent);
+  padding: 4px 8px;
+  border-radius: 2px;
+}
+
+.aita-notice {
+  color: var(--jp-warn-color0, var(--jp-ui-font-color1));
+  background: var(--jp-warn-color3, transparent);
+  padding: 4px 8px;
+  border-radius: 2px;
+}
+
+.aita-foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.aita-linkbtn {
+  background: none;
+  border: none;
+  padding: 0 4px;
+  cursor: pointer;
+  color: var(--jp-content-link-color);
+  text-decoration: underline;
+  font: inherit;
+}
+
+.aita-feedback {
+  margin: 4px 0 0 1.2em;
+  padding: 0;
+}
+
+.aita-signin p {
+  margin: 4px 0 8px;
+}
+
+.aita-signin .aita-row {
+  margin-top: 8px;
+}

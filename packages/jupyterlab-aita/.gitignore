@@ -1,0 +1,9 @@
+node_modules/
+lib/
+*.tsbuildinfo
+jupyterlab_aita/labextension/
+coverage/
+.yarn/
+ui-tests/test-results/
+ui-tests/playwright-report/
+ui-tests/node_modules/

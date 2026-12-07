@@ -1,0 +1,71 @@
+name: jupyterlab-aita
+
+# The JupyterLab panel needs Node and a browser, so it builds and tests in its
+# own job, only when the panel or the packages it uses change.
+on:
+  push:
+    branches: ["*"]
+    paths:
+      - "packages/jupyterlab-aita/**"
+      - "packages/aita-client/**"
+      - "packages/aita-format/**"
+      - ".github/workflows/jupyterlab-aita.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "packages/jupyterlab-aita/**"
+      - "packages/aita-client/**"
+      - "packages/aita-format/**"
+      - ".github/workflows/jupyterlab-aita.yml"
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/jupyterlab-aita
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install JupyterLab and the client packages
+        run: pip install "jupyterlab>=4.5,<5" -e ../aita-format -e ../aita-client
+
+      - name: Unit tests (jest)
+        run: |
+          jlpm install
+          jlpm test
+
+      - name: Build and install the extension
+        run: |
+          pip install -e ".[test]"
+          jupyter labextension develop --overwrite .
+          jupyter server extension list 2>&1 | grep -q "jupyterlab_aita.*enabled"
+          jupyter labextension list 2>&1 | grep -q "jupyterlab-aita.*enabled"
+
+      - name: Server extension tests
+        run: pytest tests -v --tb=short
+
+      - name: UI test (Galata)
+        working-directory: packages/jupyterlab-aita/ui-tests
+        env:
+          CHROME_CHANNEL: ""  # Playwright's own Chromium
+        run: |
+          jlpm install
+          jlpm playwright install --with-deps chromium
+          jlpm test
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: galata-results
+          path: packages/jupyterlab-aita/ui-tests/test-results
+          if-no-files-found: ignore

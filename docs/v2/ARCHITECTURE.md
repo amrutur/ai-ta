@@ -283,6 +283,12 @@ A JupyterLab 4 front-end extension (TypeScript, prebuilt and installed with `pip
 
 The server URL and course id come from notebook metadata (`metadata.aita = {server, course, assignment}`), written when the instructor publishes the assignment. They can also come from JupyterHub/site configuration, so students never edit settings.
 
+**As built (phase 7, step 2).** `packages/jupyterlab-aita` is one pip package with two parts:
+- **The panel** (TypeScript, prebuilt labextension) sits in the right sidebar and follows `INotebookTracker`. For a stamped notebook it maps the active cell to its question from the cell stamps, in the browser; an unstamped cell belongs to the item above it, and the preamble and epilogue go to *General*. Each message and each submission sends the live notebook model (`model.toJSON()`), unsaved edits included. Replies render with JupyterLab's markdown renderer as untrusted content (sanitized, LaTeX typeset), and a streamed reply re-renders about every 120 ms.
+- **A Jupyter server extension** (`jupyterlab_aita`, routes under `<base_url>/aita/`, behind the Jupyter login) makes every AI-TA call through `aita.Session`. The browser therefore never calls the AI-TA server: the server needs no CORS, and JupyterLab shares the token cache, the incremental workspace sync and the output trimming with the Colab panel. The extension also maps nbgrader, Otter and v1 notebooks to questions with the `aita_format` readers (`POST /aita/items`, by cell position, because JupyterLab invents cell ids for older notebooks).
+
+The target is resolved in this order: the notebook's `metadata.aita`, then the panel settings (`jupyterlab-aita:plugin`, which a hub sets in `overrides.json`), then `AITA_SERVER` / `AITA_COURSE` / `AITA_ASSIGNMENT`. Instructor actions and regrade requests are not in the panel yet.
+
 ### 8.2 Colab: chat widget in `aita-client` (preserved)
 
 Colab doesn't allow third-party UI extensions, so the closest equivalent is **one widget cell** near the top of the notebook (anywidget, which renders in Colab):

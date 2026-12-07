@@ -1,0 +1,262 @@
+"""The server extension's routes against a fake AI-TA server.
+
+The panel's requests go through Jupyter (``jp_fetch``) to these routes,
+which call AI-TA through ``aita-client`` over an ``httpx.MockTransport``.
+The client library itself is tested against the real app in
+``tests/v2/test_client_e2e.py``.
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from jupyterlab_aita.handlers import State, item_map
+from tornado.httpclient import HTTPClientError
+
+SERVER = "https://aita.test"
+META = {"server": SERVER, "course_handle": "c1", "assignment_id": "hw1"}
+
+
+class FakeAita:
+    """Just enough of /v2 for the panel: device flow, assignment, threads, a
+    streamed reply, workspace, submissions."""
+
+    def __init__(self):
+        self.approved = False
+        self.valid_tokens = {"tok"}
+        self.sent: list[tuple[str, dict]] = []
+        self.submission = None
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        path, method = req.url.path, req.method
+        body = json.loads(req.content) if req.content and req.headers.get("content-type") == "application/json" \
+            else dict(httpx.QueryParams(req.content.decode())) if req.content else {}
+        if method == "POST":
+            self.sent.append((path, body))
+        if path == "/v2/auth/device":
+            return httpx.Response(200, json={
+                "device_code": "dc", "user_code": "WXYZ-1234", "verification_uri": f"{SERVER}/device",
+                "verification_uri_complete": f"{SERVER}/device?code=WXYZ-1234", "interval": 1, "expires_in": 600})
+        if path == "/v2/auth/token":
+            code = body.get("device_code")
+            if (code == "dc" and self.approved) or code == "good-key":
+                return httpx.Response(200, json={"access_token": "tok", "expires_in": 43200, "email": "s1@x.in"})
+            if code == "dc":
+                return httpx.Response(400, json={"error": "authorization_pending"})
+            return httpx.Response(400, json={"error": "invalid_grant", "error_description": "Unknown key."})
+        if req.headers.get("authorization", "").removeprefix("Bearer ") not in self.valid_tokens:
+            return httpx.Response(401, json={"detail": "Token expired."})
+        if path == "/v2/me":
+            return httpx.Response(200, json={"email": "s1@x.in"})
+        if path == "/v2/courses/c1/assignments/hw1":
+            return httpx.Response(200, json={"title": "Homework 1", "questions": [
+                {"id": "q1", "points": 2, "prompt": "DOF?"}, {"id": "q2", "points": 3, "prompt": "Jacobian?"}]})
+        if path == "/v2/courses/c1/assignments/hw1/threads":
+            return httpx.Response(200, json={"thread_id": f"t-{body.get('question_id') or 'general'}"})
+        if path == "/v2/threads/t-q1" and method == "GET":
+            return httpx.Response(200, json={"turns": [{"role": "student", "text": "hi"},
+                                                       {"role": "tutor", "text": "**hello**"}]})
+        if path.startswith("/v2/threads/") and path.endswith("/messages"):
+            if body["message"] == "busy":
+                return httpx.Response(409, json={"detail": "A reply is still being written."})
+            start = {"type": "start"}
+            if "workspace" in body:
+                start["workspace_rev"] = 1
+            lines = [start, {"type": "delta", "text": "Think about "}, {"type": "delta", "text": "rotations."},
+                     {"type": "done"}]
+            return httpx.Response(200, content="".join(json.dumps(x) + "\n" for x in lines).encode(),
+                                  headers={"content-type": "application/x-ndjson"})
+        if path == "/v2/courses/c1/assignments/hw1/workspace" and method == "GET":
+            return httpx.Response(200, json={"rev": 0, "cells": {}, "order": []})
+        if path == "/v2/courses/c1/assignments/hw1/workspace":
+            return httpx.Response(200, json={"rev": 1})
+        if path == "/v2/courses/c1/assignments/hw1/submissions" and method == "POST":
+            self.submission = {"status": "submitted", "attempt": 1, "submitted_at": "2026-12-07T10:00:00Z",
+                               "grade": None}
+            return httpx.Response(200, json={"attempt": 1, "blank": ["q2"]})
+        if path == "/v2/courses/c1/assignments/hw1/submissions/me":
+            if self.submission is None:
+                return httpx.Response(404, json={"detail": "No submission."})
+            return httpx.Response(200, json=self.submission)
+        return httpx.Response(404, json={"detail": f"no route {method} {path}"})
+
+
+@pytest.fixture
+def jp_server_config():
+    return {"ServerApp": {"jpserver_extensions": {"jupyterlab_aita": True}}}
+
+
+@pytest.fixture
+def fake(jp_serverapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("AITA_CREDENTIALS", str(tmp_path / "credentials.json"))
+    for k in ("AITA_TOKEN", "AITA_SERVER", "AITA_COURSE", "AITA_ASSIGNMENT"):
+        monkeypatch.delenv(k, raising=False)
+    f = FakeAita()
+    jp_serverapp.web_app.settings["aita_state"] = State(http=httpx.Client(transport=httpx.MockTransport(f)))
+    return f
+
+
+@pytest.fixture
+def post(jp_fetch):
+    async def go(route: str, **body):
+        r = await jp_fetch("aita", route, method="POST", body=json.dumps({"metadata": META, **body}))
+        return json.loads(r.body) if r.headers.get("Content-Type", "").startswith("application/json") \
+            else r.body.decode()
+    return go
+
+
+async def fails(post, route, **body) -> tuple[int, dict]:
+    with pytest.raises(HTTPClientError) as e:
+        await post(route, **body)
+    return e.value.code, json.loads(e.value.response.body)
+
+
+def stamped_nb(answer="Six."):
+    def cell(item, role, src, ctype="markdown"):
+        c = {"cell_type": ctype, "metadata": {"aita": {"item_id": item, "role": role, "cell_id": f"{item}-{role}"}},
+             "source": src}
+        if ctype == "code":
+            c.update(outputs=[], execution_count=None)
+        return c
+    return {"nbformat": 4, "nbformat_minor": 5, "metadata": {"aita": META}, "cells": [
+        cell("_preamble", "instruction", "Rigid bodies"),
+        cell("q1", "prompt", "DOF?"), cell("q1", "answer", answer),
+        {"cell_type": "code", "metadata": {}, "source": "x = 1", "outputs": [], "execution_count": None},
+        cell("q2", "prompt", "Jacobian?"), cell("q2", "answer", "YOUR ANSWER HERE")]}
+
+
+# -- sign-in ------------------------------------------------------------------------
+
+
+async def test_status_resolves_target_and_reports_signed_out(fake, post):
+    r = await post("status")
+    assert r == {"target": {"server": SERVER, "course": "c1", "assignment": "hw1"}, "signed_in": False, "user": ""}
+
+
+async def test_settings_fill_in_what_the_notebook_does_not_say(fake, jp_fetch, monkeypatch):
+    monkeypatch.setenv("AITA_ASSIGNMENT", "hw9")
+    r = await jp_fetch("aita", "status", method="POST", body=json.dumps(
+        {"metadata": {"course_handle": "c1"}, "target": {"server": SERVER + "/", "course": "other"}}))
+    assert json.loads(r.body)["target"] == {"server": SERVER, "course": "c1", "assignment": "hw9"}
+
+
+async def test_missing_target_is_a_400_with_a_message(fake, jp_fetch):
+    with pytest.raises(HTTPClientError) as e:
+        await jp_fetch("aita", "status", method="POST", body=json.dumps({"metadata": {}}))
+    assert e.value.code == 400
+    assert "not downloaded from AI-TA" in json.loads(e.value.response.body)["message"]
+
+
+async def test_device_sign_in_then_status_and_sign_out(fake, post):
+    start = await post("signin", action="start")
+    assert start["user_code"] == "WXYZ-1234" and start["verification_uri_complete"].endswith("code=WXYZ-1234")
+    assert fake.sent[0] == ("/v2/auth/device", {"client": "aita-client (jupyterlab)"})
+    assert (await post("signin", action="poll"))["pending"] is True
+    fake.approved = True
+    assert await post("signin", action="poll") == {"pending": False, "user": "s1@x.in"}
+    assert await post("status") == {"target": {"server": SERVER, "course": "c1", "assignment": "hw1"},
+                                     "signed_in": True, "user": "s1@x.in"}
+    # The flow is finished: polling again is an error, not a second token.
+    assert (await fails(post, "signin", action="poll"))[0] == 400
+    await post("signin", action="signout")
+    assert (await post("status"))["signed_in"] is False
+
+
+async def test_connect_key_and_shared_token_cache(fake, post, tmp_path):
+    code, body = await fails(post, "signin", action="key", key="bad-key")
+    assert code == 400 and body["message"] == "Unknown key."
+    assert await post("signin", action="key", key=" good-key ") == {"user": "s1@x.in"}
+    # The same cache aita.panel() reads.
+    assert "tok" in (tmp_path / "credentials.json").read_text()
+
+
+async def test_expired_token_signs_out(fake, post):
+    await post("signin", action="key", key="good-key")
+    fake.valid_tokens.clear()
+    code, body = await fails(post, "assignment")
+    assert (code, body["upstream_status"]) == (401, 401)
+    assert (await post("status"))["signed_in"] is False
+
+
+async def test_status_with_a_token_the_server_no_longer_accepts(fake, post):
+    await post("signin", action="key", key="good-key")
+    fake.valid_tokens.clear()
+    assert (await post("status"))["signed_in"] is False
+
+
+# -- the assignment and conversations --------------------------------------------------
+
+
+async def test_assignment_history_grade(fake, post):
+    await post("signin", action="key", key="good-key")
+    a = await post("assignment")
+    assert a["title"] == "Homework 1" and [q["id"] for q in a["questions"]] == ["q1", "q2"]
+    assert (await post("history", question_id="q1"))["turns"][1] == {"role": "tutor", "text": "**hello**"}
+    assert await post("grade") == {"submission": None}
+
+
+async def test_ask_streams_ndjson_with_workspace_sync(fake, post):
+    await post("signin", action="key", key="good-key")
+    text = await post("ask", question_id="q1", message="Is this right?", notebook=stamped_nb())
+    events = [json.loads(line) for line in text.splitlines()]
+    assert [e["type"] for e in events] == ["start", "delta", "delta", "done"]
+    assert "".join(e.get("text", "") for e in events) == "Think about rotations."
+    path, body = fake.sent[-1]
+    assert path == "/v2/threads/t-q1/messages" and body["client"] == "jupyterlab"
+    assert body["workspace"]["base_rev"] == 0
+    assert {c["cell_id"] for c in body["workspace"]["cells"]} >= {"q1-answer"}
+    # Second message: nothing changed, so nothing is resent.
+    await post("ask", question_id="q1", message="And now?", notebook=stamped_nb())
+    assert fake.sent[-1][1]["workspace"] == {"base_rev": 1, "cells": []}
+
+
+async def test_ask_refusal_is_one_error_line(fake, post):
+    await post("signin", action="key", key="good-key")
+    text = await post("ask", question_id=None, message="busy", notebook={"cells": [], "metadata": {}})
+    assert json.loads(text) == {"type": "error", "status": 409, "detail": "A reply is still being written."}
+    code, _ = await fails(post, "ask", question_id=None, message="  ", notebook={})
+    assert code == 400
+
+
+async def test_plain_notebook_is_sent_whole_and_trimmed(fake, post):
+    await post("signin", action="key", key="good-key")
+    nb = {"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+        {"cell_type": "code", "metadata": {}, "source": "print('x')", "execution_count": 1,
+         "outputs": [{"output_type": "stream", "name": "stdout", "text": "y" * 50_000}]}]}
+    await post("ask", question_id=None, message="Why so long?", notebook=nb)
+    sent = fake.sent[-1][1]
+    assert fake.sent[-2][1] == {"question_id": None}  # the general thread
+    assert "workspace" not in sent
+    assert len(sent["notebook"]["cells"][0]["outputs"][0]["text"]) < 25_000
+
+
+async def test_submit_then_grade(fake, post):
+    await post("signin", action="key", key="good-key")
+    r = await post("submit", notebook=stamped_nb())
+    assert r == {"attempt": 1, "blank": ["q2"]}
+    assert fake.sent[-1] == ("/v2/courses/c1/assignments/hw1/submissions",
+                             {"client": "jupyterlab", "from_workspace": True})
+    assert (await post("grade"))["submission"]["attempt"] == 1
+
+
+# -- cell to question ---------------------------------------------------------------
+
+
+async def test_items_route(fake, post):
+    assert (await post("items", notebook=stamped_nb()))["items"] == [
+        "_preamble", "q1", "q1", "q1", "q2", "q2"]
+
+
+def test_item_map_reads_formats_and_tolerates_others():
+    legacy = {"cells": [
+        {"cell_type": "markdown", "metadata": {}, "source": "Intro"},
+        {"cell_type": "markdown", "metadata": {}, "source": "**Q1** (2)\nWhat is 1+1?"},
+        {"cell_type": "markdown", "metadata": {}, "source": "##Ans\n2"},
+        {"cell_type": "markdown", "metadata": {}, "source": "**Q2** (3)\nWhy?"},
+        {"cell_type": "code", "metadata": {}, "source": "##Ans\nprint(1)", "outputs": []}]}
+    items = item_map(legacy)
+    assert items == ["_preamble", "1", "1", "2", "2"]  # legacy question ids are the numbers
+    assert item_map({"cells": [{"cell_type": "code", "metadata": {}, "source": "x"}]}) == [None]
+    assert item_map({}) == []

@@ -1,0 +1,31 @@
+{
+  "jupyter.lab.shortcuts": [],
+  "title": "AI-TA",
+  "description": "AI-TA tutor panel. Notebooks downloaded from AI-TA name their server, course and assignment; these settings fill in for other notebooks (a JupyterHub can set them for everyone in overrides.json).",
+  "type": "object",
+  "properties": {
+    "server": {
+      "type": "string",
+      "title": "AI-TA server",
+      "description": "e.g. https://ai-ta.example.org",
+      "default": ""
+    },
+    "course": {
+      "type": "string",
+      "title": "Course handle",
+      "default": ""
+    },
+    "assignment": {
+      "type": "string",
+      "title": "Assignment id",
+      "default": ""
+    },
+    "followActiveCell": {
+      "type": "boolean",
+      "title": "Follow the active cell",
+      "description": "Switch to the question of the cell you are working in.",
+      "default": true
+    }
+  },
+  "additionalProperties": false
+}

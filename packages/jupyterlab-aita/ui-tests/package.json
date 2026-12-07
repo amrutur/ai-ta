@@ -1,0 +1,15 @@
+{
+  "name": "jupyterlab-aita-ui-tests",
+  "version": "1.0.0",
+  "description": "Galata smoke test: the AI-TA panel opens and a mocked reply renders",
+  "private": true,
+  "scripts": {
+    "start": "jupyter lab --config jupyter_server_test_config.py",
+    "test": "jlpm playwright test",
+    "test:update": "jlpm playwright test --update-snapshots"
+  },
+  "devDependencies": {
+    "@jupyterlab/galata": "~5.5.5",
+    "@playwright/test": "^1.48.0"
+  }
+}
