@@ -1,6 +1,8 @@
 <?php
 // Moodle dev helper for docs/v2/MOODLE_DEV.md: copy into the Moodle root and run with
-// bin/moodle-docker-compose exec webserver php aita_setup.php
+// bin/moodle-docker-compose exec webserver php aita_setup.php [course-shortname]
+// The course defaults to CP260 and is created if missing; pass its current
+// short name if it was renamed in Moodle, or a new course is created.
 define('CLI_SCRIPT', true);
 require(__DIR__ . '/config.php');
 require_once($CFG->dirroot . '/user/lib.php');
@@ -11,9 +13,11 @@ set_config('curlsecurityallowedport', '');
 $users = [['prof', 'Prof', 'Teacher', 'prof@example.com', 'editingteacher'],
           ['s1', 'Student', 'One', 's1@example.com', 'student'],
           ['s2', 'Student', 'Two', 's2@example.com', 'student']];
-$course = $DB->get_record('course', ['shortname' => 'CP260']);
+$shortname = $argv[1] ?? 'CP260';
+$course = $DB->get_record('course', ['shortname' => $shortname]);
 if (!$course) {
-    $course = create_course((object)['fullname' => 'CP260 Robotics', 'shortname' => 'CP260', 'category' => 1]);
+    $course = create_course((object)['fullname' => 'CP260 Robotics', 'shortname' => $shortname, 'category' => 1]);
+    echo "created course {$shortname}\n";
 }
 $plugin = enrol_get_plugin('manual');
 $inst = $DB->get_record('enrol', ['courseid' => $course->id, 'enrol' => 'manual']);

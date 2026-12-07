@@ -47,7 +47,7 @@ cp ../ai-ta/scripts/moodle_dev/aita_*.php moodle/
 bin/moodle-docker-compose exec webserver php aita_setup.php
 ```
 
-`aita_setup.php` does the following (it is safe to run again):
+`aita_setup.php` does the following (it is safe to run again). It finds the course by its short name, `CP260` by default. If you rename the course in Moodle, pass the new short name to both helpers (`php aita_setup.php "<short name>"`, `php aita_unenrol.php s2 "<short name>"`); otherwise `aita_setup.php` creates a second course.
 
 - It clears Moodle's **cURL blocked hosts** list and its **allowed ports** list. By default Moodle blocks private addresses and calls only ports 80 and 443, so it could not fetch AI-TA's keyset at `host.docker.internal:8080`. Do this in development only. (In the UI: Site administration → General → Security → HTTP security.)
 - It creates the course **CP260** and the users `prof` (teacher), `s1` and `s2` (students), all with password `Test-1234` and emails `<username>@example.com`, and enrols them.
@@ -164,7 +164,11 @@ Open Moodle through the tunnel address from now on. Changes from the local setup
 - **No `host.docker.internal` steps.** The staging URL is public on port 443, so Moodle's default cURL lists allow it.
 - **Tool form:** a new tool, with `$STAGING_URL/v2/lti/launch`, `…/login` and `…/jwks` in place of `http://host.docker.internal:8080/…`. `curl $STAGING_URL/v2/lti/config` prints them.
 - **Registration in AI-TA:** use the tunnel address as the issuer and in the three Moodle URLs, for example `https://<your-name>.ngrok-free.app/mod/lti/token.php`. Register against `$STAGING_URL`.
+- **Course in AI-TA:** create a new one (another course code) rather than linking the course from the local run. That course is still linked to `localhost:8000`, which Cloud Run cannot reach, so every roster sync would report an error and skip removals.
+- **Activities from the local tool** stop working while Moodle uses the tunnel address, because their registration names the `localhost` issuer. Rename or hide them so students open the new ones.
 - **Script:** `python scripts/v2_lti_check.py --base $STAGING_URL …`
+
+To go back to the local setup, remove the two `$CFG` lines from `config.php` and purge Moodle's caches (`php admin/cli/purge_caches.php`).
 
 If ngrok's browser warning page appears on launches, it appears only for browser visits; server-to-server calls from Cloud Run are not affected.
 
