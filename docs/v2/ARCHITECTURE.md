@@ -20,10 +20,12 @@ Non-goals for v2.0: running student code server-side (autograding with hidden te
 | Class | Identity | Where they work | Controls |
 |---|---|---|---|
 | **Developer** | GitHub | This repo, CI | Code, default prompts, `DEFAULT_CHAINS`, schema migrations. Has no runtime privileges. |
-| **Platform operator** | `platform_admin` role | Cloud Run/GCP console, `/v2/platform/*` | Model registry, global limits, onboarding orgs, LTI registrations, plans/quotas, usage reports |
-| **Org admin** (optional) | `org_admin` on an org | `/v2/orgs/{org}/*` | Approves instructors in their institution, sees org usage. Platform admins can do everything an org admin can. |
-| **Instructor / TA** | `instructor` / `ta` membership on a course | Dashboard, notebook client, LMS | Course settings, enrollment approval (when not LTI-managed), assignments/rubrics, prompts, grading review, grade release |
-| **Student** | `student` membership on a course | Notebook client, LMS | Ask the tutor, submit, view grades, request regrade |
+| **Platform deployer** (operator) | `platform_admin` role | Cloud Run/GCP console, web console, `/v2/platform/*` | Runs the installation as a service for institutions: model registry, global limits, onboarding orgs, LTI registrations, plans/quotas, usage reports |
+| **Org admin** | `org_admin` on an org | Web console, `/v2/orgs/{org}/*` | Represents one institution: approves its instructors, sees org usage, sets institution policies (allowed models, course defaults, media limits, students' own agents, e-mail domains) that courses inherit and can only narrow. Platform admins can do everything an org admin can. |
+| **Instructor / TA** | `instructor` / `ta` membership on a course | Web console, notebook client, LMS | Course settings, enrollment approval (when not LTI-managed), assignments/rubrics, prompts, grading review, grade release |
+| **Student** | `student` membership on a course | Notebook client, LMS, web console | Ask the tutor, submit, view grades, request regrade |
+
+The web console (phase 8) is one site at `/console` for every runtime role. It calls the same `/v2` API with the browser session, so authorization stays in the API. [ROLES.md](ROLES.md) lists each role's actions and their status.
 
 Configuration is split three ways by owner:
 
@@ -436,6 +438,7 @@ v1 collections (`courses/{ch}/Notebooks`, `Students`, `pdf_submissions`) are unt
 
 - LTI: verify the signature against the platform JWKS (cached, with refresh on unknown `kid`); check `iss`, `aud` and `azp`, single-use nonces and `exp`/`iat` skew ≤ 5 min, and that the deployment id is registered. The tool private key lives in Secret Manager, with rotation through multiple `kid`s in JWKS.
 - Device flow: user codes are 8 characters from an unambiguous alphabet, expire after 10 minutes, and polling is rate limited. Approval requires an authenticated session plus explicit confirmation, to prevent session-fixation phishing.
+- Web console (phase 8): the `/v2` API accepts the session cookie as well as bearer tokens, so cookie-authenticated writes (`POST`, `PUT`, `PATCH`, `DELETE`) must carry a console header and an `Origin` that matches the service. Bearer-token calls from notebook clients are unaffected.
 - Students never receive rubric text. Errors returned to clients go through `public_error_message`.
 - Instructor-supplied prompts and notebook content are treated as data inside clearly delimited sections. The tutor prompt tells the model to ignore instructions embedded in student answers.
 
