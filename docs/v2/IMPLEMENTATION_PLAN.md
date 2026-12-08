@@ -14,6 +14,8 @@ The user's course starting in January 2027 is the first course on v2, run throug
 - **Authoring in JupyterLab.** The instructor writes labs and quizzes in JupyterLab with the panel's instructor mode. Colab authoring, for other courses, comes later through the same instructor features in `aita-client`.
 - **Labs are kept in a private GitHub repository.** Instructor notebooks hold solutions and rubrics, so the repository must be private. Students get their notebooks from AI-TA (stamped, without solutions), not from GitHub.
 - **Two kinds of assignment:** labs, with the tutor, and quizzes, without it.
+- **Students use JupyterLab on their own laptops** (Windows, macOS or Linux), not Colab. The course is on perception, and students use their smartphones as sensors (for example phyphox or Sensor Logger, and camera, video and LiDAR scans), then analyse the data in the labs. A local JupyterLab can receive data from a phone on the same Wi-Fi, which a cloud notebook can't. So students need the course environment and the panel installed with one command.
+- **Students keep their code in GitHub**, in private repositories during the course (through GitHub Classroom, which needs no LMS). By the end of the course each student turns their lab code into stand-alone software in a repository that others can use. AI-TA does not manage the repositories; the course environment includes `jupyterlab-git`, and the AI-TA panel works on notebooks wherever they live.
 
 The workflow, and the phase that delivers each step:
 
@@ -24,6 +26,8 @@ The workflow, and the phase that delivers each step:
 | Create the course; share its join link; approve requests | Instructor | 8, step 4 |
 | Follow the join link, request to enrol, see the course dashboard | Student | 8, steps 4–5 |
 | Write labs and quizzes with AI help; upload and publish them | Instructor | 7, step 3 |
+| Install the course environment and the panel on a laptop | Student | 8e, 8f |
+| Bring phone sensor data (CSV, images, video, LiDAR) into a lab and ask the tutor about it | Student | Done (4b media); check the limits for phone-sized videos and scans in the dry run |
 | Do labs with the tutor and quizzes without it, within their dates | Student | 8d |
 | Grade, review and override, release | Instructor | 8, step 4, and 8b |
 | Repeat on production | Everyone | 10 |
@@ -33,11 +37,13 @@ Order of work, to be ready before the semester starts:
 1. **Phase 8, steps 1–5:** the console, including course join links.
 2. **Phase 8d:** assignment kinds, the per-assignment tutor switch, and dates.
 3. **Phase 7, step 3:** instructor mode in the JupyterLab panel.
-4. **Phase 8b:** grade review and regrades. It can finish during the first weeks of term, because grading starts after the first lab.
-5. **Staging dry run:** the whole workflow with a test org, a test course and test student accounts.
-6. **Phase 10:** production cut-over.
+4. **Phase 8f:** `aita-client` and `jupyterlab-aita` on PyPI, so students install a prebuilt panel without Node.
+5. **Phase 8e, the part this course needs:** the course's environment file and kernel name stored on the course and written into released notebooks, and a **course starter repository** (a GitHub template with `environment.yml` holding JupyterLab, `jupyterlab-aita`, `jupyterlab-git` and the course packages, plus setup instructions for each OS). `aita setup` and JupyterHub images can wait.
+6. **Phase 8b:** grade review and regrades. It can finish during the first weeks of term, because grading starts after the first lab.
+7. **Staging dry run:** the whole workflow with a test org, a test course and test student accounts. It includes installing from the starter repository on Windows, macOS and Linux, and a lab that brings in data from a phone.
+8. **Phase 10:** production cut-over.
 
-After that come 8c, 8e and 8f, then instructor mode in `aita-client` for Colab, then 7c and 7d.
+After that come 8c, the rest of 8e, then instructor mode in `aita-client` for Colab, then 7c and 7d. Later, possibly: a submission records the student's repository and commit, and a final-project kind of assignment that is graded from a repository.
 
 Decisions taken (2026-12-05):
 - the JupyterLab side panel is the primary UI; Colab keeps an in-notebook chat widget; VS Code comes later;
