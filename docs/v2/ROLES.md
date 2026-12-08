@@ -99,6 +99,7 @@ TAs can see members, submissions and students' conversations, and can run the gr
 | Course prompts (tutor, scoring) | v1 only, then Planned (8c) | v1 `/update_course_prompt` |
 | Course material for the tutor (PDFs, notes) | v1 only, then Planned (8c) | v1 `/upload_course_materials`, `/build_course_index` |
 | Enrol students: roster CSV, approve requests | API only (8, step 4) | `POST /v2/courses/{ch}/members/import`, `PUT …/members/{email}` |
+| Share a join link for the course | Planned (8, step 4) | Following the link creates an enrolment request (or enrols directly in open mode) |
 | Enrol students from the LMS | Done | Students are added on first launch; `POST /v2/courses/{ch}/lti/roster-sync` syncs the whole class list |
 | Define the course's Python environment | Planned (8e) | See §6 |
 
@@ -113,8 +114,9 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 | Publish, close, rename | API only (8, step 4) | `PATCH /v2/courses/{ch}/assignments/{aid} {status, title}` |
 | Put it in the LMS course | Done | LMS *Add activity → AI-TA → Select content* (deep linking) |
 | Images, video, audio, LiDAR in the notebook | Done | Kept with the assignment and given to the tutor (ARCHITECTURE §15) |
-| Upload from JupyterLab ("upload as assignment") | Planned (7) | Instructor mode of the JupyterLab panel |
-| Draft questions and rubrics with AI-TA's help; "check my rubric" | Planned (7, 7c) | Instructor agent in the panel and over MCP |
+| Upload from JupyterLab ("upload as assignment"), preview as a student | Planned (7, step 3) | Instructor mode of the JupyterLab panel |
+| Draft questions and rubrics with AI-TA's help; "check my rubric" | Planned (7, step 3) | The JupyterLab panel first; Colab (`aita-client`) and MCP (7c) later |
+| Mark an assignment as a lab (tutor on) or a quiz (tutor off) | Planned (8d) | Today the tutor can only be turned off for the whole course |
 | Adaptive assignments (a graph of items) | Planned (7d) | ARCHITECTURE §16 |
 | Due dates, extensions and late policy | Planned (8d) | Today only *closed* stops submissions |
 
@@ -183,12 +185,11 @@ Then choose *Kernel → Change Kernel → CP260-2026* in each notebook and save 
 
 ## 7. Order of work
 
-Decided 2026-12-08 (IMPLEMENTATION_PLAN):
+Decided 2026-12-08, for the first real course in January 2027 (it uses no LMS; see IMPLEMENTATION_PLAN, "The January 2027 course"):
 
-1. **Web console** (phase 8): shell, then deployer, org admin, instructor and student pages.
-2. **Grade review and regrades** (8b).
-3. **Course prompts and material in v2** (8c).
-4. **Due dates and late policy** (8d).
-5. **Course environments** (8e).
-6. **Client packages on PyPI** (8f).
-7. Then the panel's instructor mode (7), the MCP server (7c) and adaptive delivery (7d).
+1. **Web console** (phase 8), with course join links.
+2. **Assignment kinds and dates** (8d): labs with the tutor, quizzes without it.
+3. **Instructor mode in the JupyterLab panel** (phase 7, step 3): upload, preview, AI help writing questions and rubrics.
+4. **Grade review and regrades** (8b).
+5. **A staging dry run, then the production cut-over** (phase 10).
+6. Afterwards: course prompts and material (8c), course environments (8e), PyPI (8f), instructor mode for Colab, MCP (7c), adaptive delivery (7d).
