@@ -45,3 +45,4 @@
 .aita-panel .aita-primary { background: var(--aita-accent); color: #fff; border-color: var(--aita-accent); }
 .aita-panel .aita-link { background: none; border: none; color: var(--aita-link); padding: 0 4px; text-decoration: underline; }
 .aita-signin p { margin: 4px 0 8px; }
+.aita-schedule { color: #555; font-size: 0.9em; margin: 0 0 6px; }

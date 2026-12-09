@@ -26,6 +26,7 @@ import httpx
 import tornado
 from aita import auth
 from aita.errors import AitaError
+from aita.schedule import note as schedule_note
 from aita.session import Session, Target, target_from
 from aita_format import detect_format
 from aita_format.cells import unwrap
@@ -225,7 +226,8 @@ class SignInHandler(BaseHandler):
 
 
 class AssignmentHandler(BaseHandler):
-    """POST {target, metadata} -> {title, questions: [{id, points, prompt}]}."""
+    """POST {target, metadata} -> {title, schedule, questions: [{id, points, prompt}]}; ``schedule``
+    is the kind and dates as one line (empty for a lab without dates)."""
 
     @tornado.web.authenticated
     @_handles
@@ -234,7 +236,8 @@ class AssignmentHandler(BaseHandler):
         a = await self.call(s.assignment)
         qs = [{"id": q["id"], "points": q.get("points"), "prompt": q.get("prompt") or ""}
               for q in a.get("questions", [])]
-        self.finish(json.dumps({"title": a.get("title") or s.target.assignment, "questions": qs}))
+        self.finish(json.dumps({"title": a.get("title") or s.target.assignment, "questions": qs,
+                                "schedule": schedule_note(a)}))
 
 
 class HistoryHandler(BaseHandler):

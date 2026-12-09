@@ -19,10 +19,12 @@ outcome in ``lms_sync``.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from platform_config import get as cfg
+from v2 import schedule
 from v2.lti.services import SCOPE_LINEITEM, SCOPE_LINEITEM_RO, SCOPE_SCORE, PlatformServices, ServiceError
 from v2.store import Store, utcnow
 
@@ -88,7 +90,7 @@ async def ensure_lineitem(store: Store, services: PlatformServices, reg: dict, c
             raise ServiceError("The LMS has no grade column for this assignment and did not allow AI-TA "
                                "to create one.")
         body = {"scoreMaximum": max_points(doc) or 1, "label": doc.get("title") or aid,
-                "resourceId": aid, "tag": TAG}
+                "resourceId": aid, "tag": TAG, **lineitem_dates(doc)}
         r = await services.request(reg, [SCOPE_LINEITEM], "POST", container, accept=LINEITEM_CT,
                                    json_body=body, content_type=LINEITEM_CT)
         if r.status_code not in (200, 201):
@@ -97,6 +99,51 @@ async def ensure_lineitem(store: Store, services: PlatformServices, reg: dict, c
     await record_lineitem(store, ch, aid, ctx["key"], url)
     doc.setdefault("lti_lineitems", {})[ctx["key"]] = url
     return url
+
+
+def _iso(t) -> str:
+    return t.astimezone(dt.UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def lineitem_dates(doc: dict) -> dict:
+    """``startDateTime`` / ``endDateTime`` for a line item: the open and due dates."""
+    out = {}
+    if (o := schedule.open_at(doc)) is not None:
+        out["startDateTime"] = _iso(o)
+    if (d := schedule.aware(doc.get("due_at"))) is not None:
+        out["endDateTime"] = _iso(d)
+    return out
+
+
+async def sync_lineitem_dates(store: Store, services: PlatformServices, ch: str, aid: str) -> dict:
+    """Put the assignment's dates on its known LMS line items (GET, then PUT the
+    whole line item, as AGS asks). Cleared dates are removed."""
+    doc = await store.get_assignment(ch, aid) or {}
+    items = doc.get("lti_lineitems") or {}
+    contexts = {c["key"]: c for c in await store.list_lti_contexts(ch)}
+    dates = lineitem_dates(doc)
+    out: dict = {}
+    for key, url in sorted(items.items()):
+        ctx = contexts.get(key)
+        reg = await store.get_lti_registration(ctx.get("reg_id", "")) if ctx else None
+        if ctx is None or reg is None or reg.get("status", "active") != "active":
+            out[key] = "LMS registration missing or disabled"
+            continue
+        if SCOPE_LINEITEM not in (ctx.get("ags_scopes") or []):
+            out[key] = "the LMS did not allow AI-TA to change grade columns"
+            continue
+        try:
+            r = await services.request(reg, [SCOPE_LINEITEM], "GET", url, accept=LINEITEM_CT)
+            if r.status_code != 200:
+                out[key] = f"reading the grade column failed: {r.status_code}"
+                continue
+            item = {k: v for k, v in r.json().items() if k not in ("startDateTime", "endDateTime")}
+            r = await services.request(reg, [SCOPE_LINEITEM], "PUT", url, accept=LINEITEM_CT,
+                                       json_body={**item, **dates}, content_type=LINEITEM_CT)
+            out[key] = "ok" if r.status_code in (200, 201, 204) else f"updating the grade column failed: {r.status_code}"
+        except Exception as e:  # noqa: BLE001  (network)
+            out[key] = f"{type(e).__name__}: {e}"[:300]
+    return {"dates": out}
 
 
 def score_payload(user_id: str, grade: dict | None) -> dict:

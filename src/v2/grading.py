@@ -16,7 +16,7 @@ import re
 from aita_format import Assignment, Question
 
 from platform_config import get as cfg
-from v2 import usage
+from v2 import schedule, usage
 from v2.llm import LLM, Retriever
 from v2.store import Store, utcnow
 
@@ -98,8 +98,11 @@ async def grade_submission(llm: LLM, retriever: Retriever, store: Store, course:
     per_q = {q.id: r for q, r in zip(assignment.questions, results, strict=True)}
     errors = [qid for qid, r in per_q.items() if r.get("error")]
     now = utcnow()
+    raw = sum(r["marks"] for r in per_q.values())
+    late = submission.get("late")
     grade = {
-        "total": sum(r["marks"] for r in per_q.values()), "max": assignment.total_points,
+        "total": schedule.apply_penalty(raw, late), "max": assignment.total_points,
+        "raw_total": raw, "late_penalty_percent": (late or {}).get("penalty_percent") or 0,
         "questions": per_q, "graded_at": now, "graded_by": grader,
         "attempt": submission.get("attempt", 1), "released": False, "errors": errors,
     }

@@ -31,7 +31,7 @@ from pydantic import ValidationError
 
 import config
 from platform_config import get as cfg
-from v2 import device_auth
+from v2 import device_auth, schedule
 from v2.authz import (
     TOKEN_ISSUER,
     Principal,
@@ -480,8 +480,13 @@ async def deep_link(request: Request, store: Store = Depends(get_store)):
         item = {"type": "ltiResourceLink", "title": title, "url": f"{base}/v2/lti/launch",
                 "custom": {"assignment_id": aid}}
         pts = ags.max_points(a)
-        if pts > 0:
+        if pts > 0 and schedule.graded(a):
             item["lineItem"] = {"scoreMaximum": pts, "label": title, "resourceId": aid, "tag": ags.TAG}
+        dates = ags.lineitem_dates(a)
+        if "startDateTime" in dates:
+            item["available"] = {"startDateTime": dates["startDateTime"]}
+        if "endDateTime" in dates:
+            item["submission"] = {"endDateTime": dates["endDateTime"]}
         items.append(item)
     key = tool_keys.signing_key()
     if key is None:

@@ -79,6 +79,18 @@ class MockLms:
             item = {**body, "id": f"{LINEITEMS}/{len(self.lineitems) + 1}?type_id=7"}
             self.lineitems.append(item)
             return httpx.Response(201, json=item)
+        if path.startswith(f"{LINEITEMS}/") and not u.path.endswith("/scores"):
+            item = next((i for i in self.lineitems if urlsplit(i["id"]).path == u.path), None)
+            if item is None:
+                return httpx.Response(404)
+            if request.method == "GET":
+                return httpx.Response(200, json=item)
+            if denied := self._auth(request, services.SCOPE_LINEITEM):
+                return denied
+            assert request.method == "PUT" and request.headers["content-type"] == ags.LINEITEM_CT
+            item.clear()
+            item.update(json.loads(request.content))
+            return httpx.Response(200, json=item)
         if u.path.endswith("/scores"):
             if denied := self._auth(request, services.SCOPE_SCORE):
                 return denied
@@ -126,7 +138,7 @@ def course(client, platform, reg, lms, fdb):
         "lineitems": LINEITEMS, "scope": ALL_SCOPES}}).status_code == 200
     fdb.seed(f"courses/{CH}/assignments/{AID}", {
         "assignment_id": AID, "title": "Kinematics", "status": "published",
-        "assignment": {"total_points": 10, "questions": []}})
+        "assignment": {"format": "aita", "total_points": 10, "questions": []}})
     return CH
 
 
@@ -419,3 +431,36 @@ def test_lti_status_and_check(client, platform, reg, lms, course):
     assert ctx["roster_service"] and ctx["grade_service"] and ctx["registration_active"]
     assert ctx["check"] == {"nrps": "ok: 1 members on the first page", "ags": "ok: 0 grade columns"}
     assert client.get(f"/v2/courses/{CH}/lti", headers=bearer(ADMIN)).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Dates on the grade column (phase 8d)
+# ---------------------------------------------------------------------------
+
+def test_dates_reach_the_lms_grade_column(client, platform, reg, lms, course, fdb):
+    prof = bearer("prof@iisc.ac.in")
+    url = f"/v2/courses/{CH}/assignments/{AID}"
+    # Without a grade column yet, a date change has nothing to update.
+    r = client.patch(url, headers=prof, json={"open_at": "2027-01-06T09:00:00+05:30"})
+    assert r.status_code == 200 and "lms" not in r.json()
+    # The column is created with the open date.
+    graded(fdb, student(client, platform, "stu-1", "a@iisc.ac.in"), 5)
+    release(client)
+    [item] = lms.lineitems
+    assert item["startDateTime"] == "2027-01-06T03:30:00Z" and "endDateTime" not in item
+    # A due date is put on the column; clearing the open date removes it.
+    r = client.patch(url, headers=prof, json={"due_at": "2027-01-20T23:59:00+05:30", "open_at": None})
+    assert r.json()["lms"] == {"dates": {next(iter(fdb.docs[("courses", CH, "assignments", AID)]["lti_lineitems"])): "ok"}}
+    assert item["endDateTime"] == "2027-01-20T18:29:00Z" and "startDateTime" not in item
+    assert item["resourceId"] == AID and item["scoreMaximum"] == 10.0          # the rest is kept
+
+
+def test_deep_link_carries_dates_and_practice_has_no_column(client, platform, reg, lms, course, fdb):
+    client.patch(f"/v2/courses/{CH}/assignments/{AID}", headers=bearer("prof@iisc.ac.in"),
+                 json={"due_at": "2027-01-20T18:29:00Z", "kind": "practice"})
+    r, _, _ = launch(client, platform, roles=[INSTRUCTOR], sub="prof-1", email="prof@iisc.ac.in", **dl_settings())
+    ticket = r.text.split('name="ticket" value="')[1].split('"')[0]
+    r = client.post("/v2/lti/deep-link", data={"ticket": ticket, "assignment_id": AID})
+    token = r.text.split('name="JWT" value="')[1].split('"')[0]
+    [item] = jwt.decode(token, options={"verify_signature": False})[DL + "content_items"]
+    assert item["submission"] == {"endDateTime": "2027-01-20T18:29:00Z"} and "lineItem" not in item

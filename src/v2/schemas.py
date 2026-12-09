@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from typing import Any, Literal
 
@@ -160,6 +161,8 @@ class AssignmentUpload(BaseModel):
     format: Literal["nbgrader", "otter", "legacy"] | None = None
     allow_agents: bool = False
     publish: bool = False
+    kind: Literal["lab", "quiz", "practice"] | None = Field(
+        default=None, description="Only for a new assignment; a re-upload keeps the kind and dates")
 
     @field_validator("assignment_id")
     @classmethod
@@ -169,10 +172,49 @@ class AssignmentUpload(BaseModel):
         return v
 
 
+def _aware_dt(v: dt.datetime | None) -> dt.datetime | None:
+    if v is not None and v.tzinfo is None:
+        raise ValueError("give the time with a time zone, e.g. 2027-01-20T23:59:00+05:30")
+    return v
+
+
+class LatePolicy(BaseModel):
+    mode: Literal["accept", "refuse", "penalty"] = "accept"
+    penalty_percent_per_day: float = Field(default=0, ge=0, le=100)
+    cutoff_days: float | None = Field(default=None, gt=0, le=365)
+
+
 class AssignmentUpdate(BaseModel):
+    """Only the fields sent change. ``open_at``, ``due_at`` and ``tutor`` may be
+    sent as null: no open date, no due date, the tutor as the kind sets it."""
     title: str | None = None
     status: Literal["draft", "published", "closed"] | None = None
     allow_agents: bool | None = None
+    kind: Literal["lab", "quiz", "practice"] | None = None
+    tutor: bool | None = None
+    open_at: dt.datetime | None = None
+    due_at: dt.datetime | None = None
+    late_policy: LatePolicy | None = None
+
+    @field_validator("open_at", "due_at")
+    @classmethod
+    def _aware(cls, v):
+        return _aware_dt(v)
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.open_at and self.due_at and self.due_at <= self.open_at:
+            raise ValueError("the due date must be after the open date")
+        return self
+
+
+class ExtensionSet(BaseModel):
+    due_at: dt.datetime
+
+    @field_validator("due_at")
+    @classmethod
+    def _aware(cls, v):
+        return _aware_dt(v)
 
 
 class ThreadOpen(BaseModel):

@@ -157,3 +157,9 @@
 .aita-signin .aita-row {
   margin-top: 8px;
 }
+
+.aita-schedule {
+  color: var(--jp-ui-font-color2);
+  font-size: var(--jp-ui-font-size0);
+  margin: 0 0 6px;
+}

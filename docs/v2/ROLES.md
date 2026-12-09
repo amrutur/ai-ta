@@ -120,9 +120,9 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 | Images, video, audio, LiDAR in the notebook | Done | Kept with the assignment and given to the tutor (ARCHITECTURE §15) |
 | Upload from JupyterLab ("upload as assignment"), preview as a student | Planned (7, step 3) | Instructor mode of the JupyterLab panel |
 | Draft questions and rubrics with AI-TA's help; "check my rubric" | Planned (7, step 3) | The JupyterLab panel first; Colab (`aita-client`) and MCP (7c) later |
-| Mark an assignment as a lab (tutor on) or a quiz (tutor off) | Planned (8d) | Today the tutor can only be turned off for the whole course |
+| Mark an assignment as a lab (tutor on), a quiz (tutor off) or practice (not graded); turn the tutor on or off per assignment | Done (8d) | Console: *Kind* at upload, and the assignment's *Settings* tab; `PATCH …/assignments/{aid}` |
 | Adaptive assignments (a graph of items) | Planned (7d) | ARCHITECTURE §16 |
-| Due dates, extensions and late policy | Planned (8d) | Today only *closed* stops submissions |
+| Open and due dates, extensions and a late policy (accept, refuse, or a penalty per day with a cut-off) | Done (8d) | Console: the assignment's *Settings* tab; the dates go to the LMS grade column |
 
 ### 4.3 During the assignment
 
@@ -158,6 +158,7 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 | Keep one conversation across Colab and JupyterLab | Done | Conversations are stored on the server; the console's assignment page lists them |
 | Submit | Done | *Submit* in either panel |
 | See grade and feedback after release | Done | Console: the assignment page (marks and feedback per question; closed assignments stay listed); the panel; the LMS gradebook |
+| See the kind, open and due dates (with their extension) and the late rule | Done (8d) | Console course and assignment pages; one line under the title in both panels |
 | Request a regrade | Planned (8b) | In the console and the panels |
 | Use their own AI agent with the tutor's rules | Planned (7c) | MCP server, when the instructor allows it |
 | v1 notebooks with `show_teaching_assist_button` | Done | `aita.compat` keeps them working |
@@ -193,7 +194,7 @@ Then choose *Kernel → Change Kernel → CP260-2026* in each notebook and save 
 Decided 2026-12-08, for the first real course in January 2027 (it uses no LMS; see IMPLEMENTATION_PLAN, "The January 2027 course"):
 
 1. **Web console** (phase 8), with course join links.
-2. **Assignment kinds and dates** (8d): labs with the tutor, quizzes without it.
+2. **Assignment kinds and dates** (8d, done 2026-12-09): labs with the tutor, quizzes without it.
 3. **Instructor mode in the JupyterLab panel** (phase 7, step 3): upload, preview, AI help writing questions and rubrics.
 4. **Grade review and regrades** (8b).
 5. **A staging dry run, then the production cut-over** (phase 10).

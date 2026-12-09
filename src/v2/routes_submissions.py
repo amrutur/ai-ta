@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from platform_config import get as cfg
-from v2 import grading, usage, workspace
+from v2 import grading, schedule, usage, workspace
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.llm import LLM, Retriever, get_llm, get_retriever
 from v2.lti import ags
@@ -45,11 +45,13 @@ async def _assignment(store: Store, ch: str, aid: str, staff: bool) -> dict:
 
 
 def _summary(sub: dict, staff: bool) -> dict:
-    out = {k: sub.get(k) for k in ("student", "attempt", "submitted_at", "status", "answered", "blank")}
+    out = {k: sub.get(k) for k in ("student", "attempt", "submitted_at", "status", "answered", "blank", "late")}
     grade = sub.get("grade")
     if grade and (staff or grade.get("released")):
         out["grade"] = grade if staff else {
             "total": grade["total"], "max": grade["max"], "graded_at": grade["graded_at"],
+            "raw_total": grade.get("raw_total", grade["total"]),
+            "late_penalty_percent": grade.get("late_penalty_percent") or 0,
             "questions": {qid: {k: r.get(k) for k in ("marks", "max", "feedback")}
                           for qid, r in grade["questions"].items()},
         }
@@ -67,6 +69,8 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
     doc = await _assignment(store, course_handle, assignment_id, staff)
     if doc.get("status") == "closed" and not staff:
         raise HTTPException(403, "Submissions for this assignment are closed.")
+    schedule.check_open(doc, staff)
+    late = None if staff else schedule.lateness(doc, principal.email)
     assignment = Assignment.from_dict(doc["assignment"])
     lim = cfg().storage
     found: dict[str, dict] = {}
@@ -105,6 +109,7 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
         "assignment_version": doc.get("version", 1),
         "notebook_sha256": source_sha, "from_workspace": body.from_workspace,
         "responses": responses, "answered": answered, "blank": blank, "grade": None,
+        "late": late,
     }
     if len(json.dumps(sub, default=str).encode()) > lim.max_submission_bytes:
         raise HTTPException(413, "The submission is too large. Clear large cell outputs and retry.")
@@ -117,7 +122,7 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
         "notebook_sha256": sub["notebook_sha256"],
     })
     return {"attempt": sub["attempt"], "answered": answered, "blank": blank,
-            "unmatched": [q.id for q in assignment.questions if q.id not in found]}
+            "unmatched": [q.id for q in assignment.questions if q.id not in found], "late": late}
 
 
 @router.get("/submissions")
@@ -127,7 +132,7 @@ async def list_submissions(course_handle: str, assignment_id: str,
     subs = await store.list_submissions(course_handle, assignment_id)
     out = []
     for s in sorted(subs, key=lambda s: s["student"]):
-        row = {k: s.get(k) for k in ("student", "attempt", "submitted_at", "status")}
+        row = {k: s.get(k) for k in ("student", "attempt", "submitted_at", "status", "late")}
         if s.get("grade"):
             row.update(total=s["grade"]["total"], max=s["grade"]["max"], released=s["grade"]["released"])
         out.append(row)
@@ -168,6 +173,8 @@ async def grade(course_handle: str, assignment_id: str, body: GradeRun,
     so a dropped connection does not abort grading.
     """
     doc = await _assignment(store, course_handle, assignment_id, staff=True)
+    if not schedule.graded(doc):
+        raise HTTPException(409, "Practice assignments are not graded.")
     assignment = Assignment.from_dict(doc["assignment"])
     course = await store.get_course(course_handle) or {}
     subs = {s["student"]: s for s in await store.list_submissions(course_handle, assignment_id)}
@@ -214,7 +221,8 @@ async def release_grades(course_handle: str, assignment_id: str, body: GradeRele
                          principal: Principal = Depends(current_principal),
                          store: Store = Depends(get_store),
                          services: PlatformServices = Depends(get_platform_services)):
-    await _assignment(store, course_handle, assignment_id, staff=True)
+    if not schedule.graded(await _assignment(store, course_handle, assignment_id, staff=True)):
+        raise HTTPException(409, "Practice assignments are not graded.")
     changed = []
     for s in await store.list_submissions(course_handle, assignment_id):
         g = s.get("grade")

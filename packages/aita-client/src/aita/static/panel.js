@@ -61,6 +61,7 @@ function render({ model, el: root }) {
       model.get("user") ? el("span", { class: "aita-user" }, model.get("user"),
         el("button", { class: "aita-link", onclick: () => send({ type: "signout" }) }, "sign out")) : null));
 
+    if (model.get("schedule")) root.append(el("div", { class: "aita-schedule" }, model.get("schedule")));
     if (model.get("error")) root.append(el("div", { class: "aita-error" }, model.get("error")));
 
     if (state === "signin" || state === "waiting") {
@@ -72,7 +73,7 @@ function render({ model, el: root }) {
           el("button", { onclick: () => send({ type: "cancel_signin" }) }, "Cancel"));
       } else {
         box.append(el("button", { class: "aita-primary", onclick: () => send({ type: "signin" }) }, "Sign in"));
-        const key = el("input", { type: "text", placeholder: "or paste the connect key from your LMS" });
+        const key = el("input", { type: "text", placeholder: "or paste a connect key" });
         box.append(el("div", { class: "aita-row" }, key,
           el("button", { onclick: () => key.value.trim() && send({ type: "connect_key", key: key.value.trim() }) }, "Connect")));
       }
@@ -135,7 +136,7 @@ function render({ model, el: root }) {
   };
 
   for (const k of ["state", "title", "user", "signin_url", "user_code", "questions", "selected", "turns",
-    "streaming", "notice", "error", "grade"]) {
+    "streaming", "notice", "error", "grade", "schedule"]) {
     model.on(`change:${k}`, draw);
   }
   draw();

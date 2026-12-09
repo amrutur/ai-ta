@@ -107,7 +107,7 @@ export const api = {
   signOut: (s: Scope) => call<object>('signin', { ...s, action: 'signout' }),
 
   assignment: (s: Scope) =>
-    call<{ title: string; questions: Question[] }>('assignment', s),
+    call<{ title: string; questions: Question[]; schedule?: string }>('assignment', s),
   history: (s: Scope, questionId: string | null) =>
     call<{ turns: Turn[] }>('history', { ...s, question_id: questionId }),
   items: (notebook: object) =>

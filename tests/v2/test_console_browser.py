@@ -9,6 +9,7 @@ Set AITA_BROWSER_CHANNEL=chrome to use an installed Chrome instead of
 Playwright's Chromium.
 """
 
+import datetime as dt
 import os
 import socket
 import threading
@@ -775,3 +776,82 @@ def test_student_pages_fit_a_phone(page, server, world, client, llm):
         page.goto(course_url(server, world, tail))
         page.wait_for_selector(ready)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tail
+
+
+# --------------------------------------------------------------- 8d: kinds and dates
+
+def test_instructor_sets_kind_dates_late_rule_and_extensions(page, server, world, client):
+    upload(client, world["ch"])
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/assignments/hw1/settings"))
+    page.get_by_label("Kind").select_option("quiz")
+    page.get_by_label("Due", exact=True).fill("2030-01-20T23:59")
+    page.get_by_label("Late work").select_option("penalty")
+    page.get_by_label("Penalty per started day (%)").fill("10")
+    page.get_by_label("Refuse after (days late)").fill("3")
+    page.click("main button:text-is('Save')")
+    flashed(page, "Saved.")
+    sched = page.inner_text("main [data-schedule]")
+    assert "Tutor off" in sched and "due" in sched and "Quiz" in page.inner_text("main h1")
+    a = client.get(f"/v2/courses/{world['ch']}/assignments/hw1", headers=bearer(PROF)).json()
+    assert a["kind"] == "quiz" and a["tutor"] is False and a["due_at"].startswith("2030-01-2")
+    assert a["late_policy"] == {"mode": "penalty", "penalty_percent_per_day": 10.0, "cutoff_days": 3.0}
+    # The tutor can be turned back on for this quiz.
+    page.get_by_label("Tutor").select_option("on")
+    page.click("main button:text-is('Save')")
+    page.wait_for_selector("main [data-schedule]:has-text('Tutor on')")
+
+    page.get_by_label("Student", exact=True).select_option(STUDENT)
+    page.get_by_label("New due date").fill("2030-01-25T23:59")
+    page.click("main button:text-is('Give extension')")
+    flashed(page, f"Extension given to {STUDENT}.")
+    row = page.locator(f"tr[data-extension='{STUDENT}']")
+    row.locator("button:text-is('Remove')").click()
+    row.locator(".confirm button:text-is('Yes')").click()
+    flashed(page, f"Extension for {STUDENT} removed.")
+    assert page.locator("tr[data-extension]").count() == 0
+
+    # TAs see the schedule but no settings tab.
+    client.put(f"/v2/courses/{world['ch']}/members/ta2@iisc.ac.in", json={"role": "ta", "status": "active"},
+               headers=bearer(PROF))
+    sign_in(page, server, "ta2@iisc.ac.in")
+    page.goto(course_url(server, world, "/assignments/hw1"))
+    page.wait_for_selector("main [data-schedule]")
+    assert "Settings" not in page.locator("main .tabs a").all_inner_texts()
+    assert page.errors == []
+
+
+def test_student_sees_quiz_dates_and_late_work(page, server, world, client, llm):
+    ch = world["ch"]
+    upload(client, ch)
+    upload(client, ch, aid="later")
+    past = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=30)).isoformat()
+    future = (dt.datetime.now(dt.UTC) + dt.timedelta(days=3)).isoformat()
+    prof = bearer(PROF)
+    client.patch(f"/v2/courses/{ch}/assignments/hw1", headers=prof, json={
+        "kind": "quiz", "due_at": past, "late_policy": {"mode": "penalty", "penalty_percent_per_day": 10}})
+    client.patch(f"/v2/courses/{ch}/assignments/later", headers=prof, json={"open_at": future})
+    from tests.v2.test_threads import notebook
+    r = client.post(f"/v2/courses/{ch}/assignments/hw1/submissions", headers=bearer(STUDENT),
+                    json={"notebook": notebook(dof_answer="Six.", jac_answer=""), "client": "colab"})
+    assert r.json()["late"]["penalty_percent"] == 20
+
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world))
+    later = page.locator("tr[data-assignment=later]")
+    assert "Opens" in later.inner_text()
+    hw = page.locator("tr[data-assignment=hw1]")
+    assert "Quiz" in hw.inner_text() and "Late 1 day" in hw.inner_text() and "−20%" in hw.inner_text()
+    hw.locator("a").click()
+    page.wait_for_selector("main [data-tutor-off]")
+    assert "tutor is off for this quiz" in page.inner_text("main [data-tutor-off]")
+    assert "loses 10% per started day" in page.inner_text("main [data-dates]")
+    page.goto(course_url(server, world, "/assignments/later"))
+    page.wait_for_selector("main .notice")
+    assert "opens on" in page.inner_text("main .notice")
+    assert page.locator("main a:text-is('Download the notebook')").count() == 0
+
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/assignments/hw1"))
+    assert "−20%" in page.locator(f"tr[data-student='{STUDENT}']").inner_text()
+    assert page.errors == []

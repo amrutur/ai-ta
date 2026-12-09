@@ -17,7 +17,7 @@ def grade(client, who=PROF, **body):
 def test_submit_extracts_answers(client, fdb):
     r = submit(client)
     assert r.status_code == 201, r.text
-    assert r.json() == {"attempt": 1, "answered": ["dof"], "blank": ["jac"], "unmatched": []}
+    assert r.json() == {"attempt": 1, "answered": ["dof"], "blank": ["jac"], "unmatched": [], "late": None}
     sub = fdb.dump("courses", CH, "assignments", AID, "submissions", STUD)
     assert sub["responses"]["dof"]["text"] == "Six." and sub["status"] == "submitted"
     assert submit(client).json()["attempt"] == 2

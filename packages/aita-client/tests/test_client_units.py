@@ -223,6 +223,9 @@ class FakeSession:
     def questions(self):
         return [{"id": "q1", "points": 2, "prompt": "How many degrees of freedom?"}]
 
+    def assignment(self):
+        return {"kind": "quiz", "tutor": False, "questions": self.questions()}
+
     def history(self, qid):
         return [{"role": "student", "text": "earlier"}, {"role": "tutor", "text": "reply"}] if qid == "q1" else []
 
@@ -254,6 +257,7 @@ def test_panel_signs_in_selects_asks_and_submits(monkeypatch):
     assert p.state == "ready" and p.user == "s@x"
     assert [q["id"] for q in p.questions] == [widget.GENERAL_ID, "q1"]
     assert p.questions[1]["label"].startswith("q1 (2 pts): How many")
+    assert p.schedule == "Quiz: the tutor is off."
     p._on_msg(p, {"type": "select", "qid": "q1"}, [])
     assert [t["text"] for t in p.turns] == ["earlier", "reply"]
     p._on_msg(p, {"type": "send", "text": "is it six?"}, [])
@@ -271,3 +275,18 @@ def test_panel_methods_do_not_shadow_the_widget_base():
     base = set(dir(anywidget.AnyWidget))
     mine = {n for n, v in vars(widget.Panel).items() if callable(v) and n != "__init__"}
     assert not mine & base
+
+
+def test_schedule_note(monkeypatch):
+    from aita.schedule import note
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    assert note({"kind": "lab", "tutor": True}) == ""
+    assert note({"kind": "quiz", "tutor": False, "due_at": "2027-01-20T18:29:00Z", "my_due_at": "2027-01-20T18:29:00Z",
+                 "late_policy": {"mode": "refuse"}}) == \
+        "Quiz: the tutor is off. Due 20 Jan 2027, 18:29 UTC. Late work is not accepted."
+    assert note({"kind": "practice", "tutor": True}) == "Practice: not graded."
+    n = note({"kind": "lab", "tutor": True, "due_at": "2027-01-20T18:29:00Z", "my_due_at": "2027-01-22T18:29:00Z",
+              "late_policy": {"mode": "penalty", "penalty_percent_per_day": 10, "cutoff_days": 2}})
+    assert n == ("Due 22 Jan 2027, 18:29 UTC (your extension). Late work loses 10% per started day. "
+                 "Not accepted after 2 day(s).")

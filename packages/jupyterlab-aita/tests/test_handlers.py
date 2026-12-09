@@ -193,6 +193,7 @@ async def test_assignment_history_grade(fake, post):
     await post("signin", action="key", key="good-key")
     a = await post("assignment")
     assert a["title"] == "Homework 1" and [q["id"] for q in a["questions"]] == ["q1", "q2"]
+    assert a["schedule"] == ""                                   # a lab without dates
     assert (await post("history", question_id="q1"))["turns"][1] == {"role": "tutor", "text": "**hello**"}
     assert await post("grade") == {"submission": None}
 

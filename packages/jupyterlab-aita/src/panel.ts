@@ -77,6 +77,7 @@ export class TutorPanel extends Widget {
 
   // DOM
   private titleEl = el('div', { class: 'aita-title' });
+  private scheduleEl = el('div', { class: 'aita-schedule' });
   private userEl = el('div', { class: 'aita-user' });
   private messageEl = el('div', { class: 'aita-message' });
   private errorEl = el('div', { class: 'aita-error' });
@@ -125,6 +126,7 @@ export class TutorPanel extends Widget {
     );
     this.node.append(
       el('div', { class: 'aita-head' }, this.titleEl, this.userEl),
+      this.scheduleEl,
       this.messageEl,
       this.errorEl,
       this.signinEl,
@@ -220,6 +222,7 @@ export class TutorPanel extends Widget {
     this.user = status.user;
     this.questions = a.questions;
     this.titleEl.textContent = `AI-TA · ${this.target!.course} · ${a.title}`;
+    this.scheduleEl.textContent = a.schedule || '';
     this.view = 'ready';
     const remembered = this.remembered.get(targetKey(this.target!));
     const fromCell = conversationFor(
@@ -532,6 +535,7 @@ export class TutorPanel extends Widget {
       this.titleEl.textContent = 'AI-TA';
     }
     this.messageEl.hidden = !(v === 'none' || v === 'message');
+    this.scheduleEl.hidden = v !== 'ready' || !this.scheduleEl.textContent;
     this.signinEl.hidden = !(v === 'signin' || v === 'waiting');
     this.chatEl.hidden = v !== 'ready';
     if (v === 'signin') {

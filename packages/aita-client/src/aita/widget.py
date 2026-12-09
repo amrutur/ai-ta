@@ -20,6 +20,7 @@ import traitlets
 
 from aita import env
 from aita.errors import AitaError
+from aita.schedule import note as schedule_note
 from aita.session import Session
 
 _STATIC = pathlib.Path(__file__).parent / "static"
@@ -49,6 +50,7 @@ class Panel(anywidget.AnyWidget):
     notice = traitlets.Unicode("").tag(sync=True)
     error = traitlets.Unicode("").tag(sync=True)
     grade = traitlets.Dict({}).tag(sync=True)
+    schedule = traitlets.Unicode("").tag(sync=True)        # kind and dates, one line
 
     def __init__(self, session: Session, **kw):
         super().__init__(**kw)
@@ -142,6 +144,7 @@ class Panel(anywidget.AnyWidget):
         self.user = me.get("email", "")
         self.questions = [{"id": GENERAL_ID, "label": "General"}] + [
             {"id": q["id"], "label": _qlabel(q)} for q in self.session.questions()]
+        self.schedule = schedule_note(self.session.assignment())
         self.state = "ready"
         self._load_history()
         self._load_grade()

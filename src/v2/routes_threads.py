@@ -33,7 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from platform_config import get as cfg
-from v2 import cache, policy, processor, tutor, usage, workspace
+from v2 import cache, policy, processor, schedule, tutor, usage, workspace
 from v2.authz import (
     CourseAccess,
     Principal,
@@ -85,6 +85,7 @@ async def _assignment_for(store: Store, ch: str, aid: str, staff: bool) -> dict:
     doc = await store.get_assignment(ch, aid)
     if doc is None or (not staff and doc.get("status") not in ("published", "closed")):
         raise HTTPException(404, f"Assignment '{aid}' not found.")
+    schedule.check_open(doc, staff)
     return doc
 
 
@@ -257,6 +258,8 @@ async def post_message(thread_id: str, body: TutorMessage,
     if not staff:
         if course.get("isactive_tutor") is False:
             raise HTTPException(503, "The tutor is turned off for this course.")
+        schedule.check_open(doc, staff)
+        schedule.check_tutor(doc, staff)
         if quota.exhausted:
             raise HTTPException(402, usage.QUOTA_EXHAUSTED_MESSAGE)
         _check_rate_limit(course, ch, principal.email)

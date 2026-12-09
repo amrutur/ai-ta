@@ -5,6 +5,7 @@
 import { api } from './api.js';
 import { badge, h, link } from './dom.js';
 import { markdown } from './markdown.js';
+import { kindBadge, lateBadge, lateText, when } from './schedule.js';
 import { actionButton, field, fmt, statusLine, table } from './ui.js';
 
 const enc = encodeURIComponent;
@@ -12,15 +13,25 @@ const coursePath = (ch) => `/console/courses/${enc(ch)}`;
 const assignmentPath = (ch, aid) => `${coursePath(ch)}/assignments/${enc(aid)}`;
 const COLAB = 'https://colab.research.google.com/';
 
-const when = (s) => (s ? new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—');
 const marks = (got, max) => `${fmt.int(got)} / ${fmt.int(max)}`;
 const prose = (text) => h('div', { class: 'prose' }, markdown(text));
 
 /** "Not submitted", "Submitted", or the released grade. */
-function workCell(s) {
-  if (!s) return h('span', { class: 'muted' }, 'Not submitted');
+function workCell(a) {
+  const s = a.my_submission;
+  if (!s) {
+    const overdue = a.my_due_at && new Date(a.my_due_at) < new Date() && a.status !== 'closed';
+    return overdue ? badge('Past due', 'bad') : h('span', { class: 'muted' }, 'Not submitted');
+  }
   if (s.grade) return h('strong', {}, marks(s.grade.total, s.grade.max));
-  return [badge('Submitted', 'ok'), s.attempt > 1 ? h('span', { class: 'muted small' }, ` attempt ${s.attempt}`) : null];
+  return [badge('Submitted', 'ok'), s.attempt > 1 ? h('span', { class: 'muted small' }, ` attempt ${s.attempt}`) : null,
+    s.late ? [' ', lateBadge(s.late)] : null];
+}
+
+function statusCell(a) {
+  if (a.status === 'closed') return badge('Closed');
+  if (!a.is_open) return badge(`Opens ${when(a.open_at)}`, 'pending');
+  return badge('Open', 'ok');
 }
 
 /** The assignments table on a student's course page. */
@@ -28,9 +39,10 @@ export async function myAssignments(ch) {
   const { assignments } = await api(`/courses/${enc(ch)}/assignments`);
   return table([
     { label: 'Assignment', cell: (a) => link(assignmentPath(ch, a.assignment_id), a.title || a.assignment_id) },
-    { label: 'Status', cell: (a) => (a.status === 'closed' ? badge('Closed') : badge('Open', 'ok')) },
-    { label: 'Points', cell: (a) => fmt.int(a.total_points), cls: 'num' },
-    { label: 'Your work', cell: (a) => workCell(a.my_submission) },
+    { label: 'Kind', cell: kindBadge },
+    { label: 'Status', cell: statusCell },
+    { label: 'Due', cell: (a) => (a.my_due_at ? when(a.my_due_at) : '—') },
+    { label: 'Your work', cell: workCell },
   ], assignments, { empty: 'No assignments yet.', rowAttrs: (a) => ({ 'data-assignment': a.assignment_id }) });
 }
 
@@ -57,23 +69,40 @@ export function connectBox() {
 export async function studentAssignment(ctx, c, aid) {
   const ch = c.course_handle;
   const base = `/courses/${enc(ch)}/assignments/${enc(aid)}`;
-  const [a, list, { threads }] = await Promise.all([
-    api(base), api(`/courses/${enc(ch)}/assignments`), api(`${base}/threads`)]);
-  const mine = (list.assignments.find((x) => x.assignment_id === aid) || {}).my_submission || null;
+  const list = await api(`/courses/${enc(ch)}/assignments`);
+  const row = list.assignments.find((x) => x.assignment_id === aid);
+  if (!row) return null;
+  ctx.setCrumbs([[c.course_name, coursePath(ch)], [row.title || aid, null]]);
+  const head = (...badges) => [h('h1', {}, row.title || aid, ' ', kindBadge(row), ' ', ...badges)];
+  if (!row.is_open) {
+    return [head(badge('Not open yet', 'pending')),
+      h('div', { class: 'notice' }, h('p', {}, `This assignment opens on ${when(row.open_at)}. Come back then for the notebook.`))];
+  }
+  const [a, { threads }] = await Promise.all([api(base), api(`${base}/threads`)]);
+  const mine = row.my_submission;
   const closed = a.status === 'closed';
-  ctx.setCrumbs([[c.course_name, coursePath(ch)], [a.title || aid, null]]);
   const g = mine && mine.grade;
+  const due = a.my_due_at;
+  const extended = due && a.due_at && due !== a.due_at;
 
+  const facts = [];
+  if (!a.graded) facts.push('Practice: it is not graded.');
+  if (due) facts.push(`Due ${when(due)}${extended ? ' (your extension)' : ''}. ${lateText(a.late_policy)}`);
   const work = mine
     ? h('p', { 'data-work': '' }, `Submitted ${when(mine.submitted_at)}`, mine.attempt > 1 ? ` (attempt ${mine.attempt})` : '', '. ',
+      mine.late ? [lateBadge(mine.late), ' '] : null,
       g ? h('strong', {}, `Grade: ${marks(g.total, g.max)}.`)
-        : 'Your grade appears here when the instructor releases it.')
+        : a.graded ? 'Your grade appears here when the instructor releases it.' : '',
+      g && g.late_penalty_percent ? ` That is ${marks(g.raw_total, g.max)} less the ${g.late_penalty_percent}% late penalty.` : '')
     : h('p', { 'data-work': '' }, closed ? 'You did not submit this assignment.' : 'Not submitted yet. Submit from the AI-TA panel in your notebook.');
 
   const used = threads.filter((t) => t.turn_count > 0);
   return [
-    h('h1', {}, a.title || aid, ' ', closed ? badge('Closed') : badge('Open', 'ok')),
+    head(closed ? badge('Closed') : badge('Open', 'ok')),
     h('p', { class: 'muted' }, `${a.num_questions} question${a.num_questions === 1 ? '' : 's'} · ${fmt.int(a.total_points)} points`),
+    facts.length ? h('p', { 'data-dates': '' }, facts.join(' ')) : null,
+    !a.tutor && h('div', { class: 'notice', 'data-tutor-off': '' }, h('p', {},
+      `The AI-TA tutor is off for this ${a.kind === 'quiz' ? 'quiz' : 'assignment'}: work on it on your own. You still submit from the AI-TA panel.`)),
     h('h2', {}, 'Your work'),
     work,
     closed && h('p', { class: 'muted' }, 'This assignment is closed: you can no longer submit. ',
@@ -104,12 +133,13 @@ export async function studentAssignment(ctx, c, aid) {
         gq && gq.feedback && h('div', { class: 'feedback' }, h('div', { class: 'muted small' }, 'Feedback'), prose(gq.feedback)));
     }),
 
-    h('h2', {}, 'Your conversations with the tutor'),
-    table([
-      { label: 'Question', cell: (t) => link(`${coursePath(ch)}/threads/${enc(t.thread_id)}`, t.question_id || 'General') },
-      { label: 'Messages', cell: (t) => t.turn_count, cls: 'num' },
-      { label: 'Last', cell: (t) => when(t.last_turn_at) },
-    ], used, { empty: 'None yet. Ask the tutor from the panel in your notebook.' }),
+    (a.tutor || used.length > 0) && [
+      h('h2', {}, 'Your conversations with the tutor'),
+      table([
+        { label: 'Question', cell: (t) => link(`${coursePath(ch)}/threads/${enc(t.thread_id)}`, t.question_id || 'General') },
+        { label: 'Messages', cell: (t) => t.turn_count, cls: 'num' },
+        { label: 'Last', cell: (t) => when(t.last_turn_at) },
+      ], used, { empty: 'None yet. Ask the tutor from the panel in your notebook.' })],
   ];
 }
 

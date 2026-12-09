@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from v2 import workspace
+from v2 import schedule, workspace
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.schemas import WorkspaceSync
 from v2.store import Store, norm_email
@@ -25,6 +25,7 @@ async def _check_assignment(store: Store, ch: str, aid: str, staff: bool) -> Non
     doc = await store.get_assignment_cached(ch, aid)
     if doc is None or (not staff and doc.get("status") not in ("published", "closed")):
         raise HTTPException(404, f"Assignment '{aid}' not found.")
+    schedule.check_open(doc, staff)
 
 
 def manifest(ws: dict) -> dict:

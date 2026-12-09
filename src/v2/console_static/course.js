@@ -6,6 +6,7 @@
 import { api, ApiError, apiStream } from './api.js';
 import { badge, h, link } from './dom.js';
 import { markdown } from './markdown.js';
+import { fromLocalInput, KIND, KIND_HINT, kindBadge, lateBadge, toLocalInput } from './schedule.js';
 import { myAssignments, studentAssignment } from './student.js';
 import { actionButton, field, fmt, statusLine, table, tabs } from './ui.js';
 
@@ -218,9 +219,9 @@ async function assignmentsView(ctx, c, role) {
     { label: 'Assignment', cell: (a) => [link(`${coursePath(ch)}/assignments/${enc(a.assignment_id)}`, a.title || a.assignment_id),
       h('div', { class: 'muted small' }, a.assignment_id)] },
     { label: 'Status', cell: (a) => badge(...(STATUS[a.status] || [a.status])) },
-    { label: 'Questions', cell: (a) => a.num_questions, cls: 'num' },
+    { label: 'Kind', cell: kindBadge },
     { label: 'Points', cell: (a) => fmt.int(a.total_points), cls: 'num' },
-    { label: 'Updated', cell: (a) => fmt.date(a.updated_at) },
+    { label: 'Due', cell: (a) => (a.due_at ? when(a.due_at) : '—') },
     instructor && { label: '', cell: (a) => h('div', { class: 'actions' },
       a.status !== 'published' && actionButton('Publish', setStatus(a, 'published', `${a.title} is published.`),
         { kind: 'primary', confirm: `Publish ${a.title}? Students will see it.`, status }),
@@ -234,6 +235,8 @@ async function assignmentsView(ctx, c, role) {
     const aid = field('Assignment id', { maxlength: 100, pattern: '[A-Za-z0-9][A-Za-z0-9_.\\-]*', placeholder: 'lab1' },
       'Letters, digits, "_", "-" and ".". Uploading again with the same id replaces the assignment and keeps its submissions.');
     const title = field('Title', { maxlength: 200, placeholder: 'From the notebook' });
+    const kind = field('Kind', { tag: 'select', options: Object.entries(KIND) },
+      'For a new assignment. Lab: tutor on. Quiz: tutor off. Practice: not graded. Dates are set on the assignment page.');
     const agents = h('input', { type: 'checkbox', id: 'upload-agents' });
     const publish = h('input', { type: 'checkbox', id: 'upload-publish' });
     file.addEventListener('change', () => {
@@ -245,7 +248,7 @@ async function assignmentsView(ctx, c, role) {
       if (!aid.input.value || !aid.input.checkValidity()) throw new Error('Enter a valid assignment id.');
       const r = await api(`${apiCourse(ch)}/assignments`, { method: 'POST', body: {
         assignment_id: aid.input.value, notebook: nb, title: title.input.value.trim() || null,
-        allow_agents: agents.checked, publish: publish.checked } });
+        allow_agents: agents.checked, publish: publish.checked, kind: kind.input.value } });
       const head = `${r.title} uploaded (version ${r.version}, ${r.num_questions} questions, ${fmt.int(r.total_points)} points, ${r.format} format).`;
       ctx.refresh(r.warnings.length ? `${head} Check: ${r.warnings.join(' ')}` : head);
     };
@@ -255,7 +258,7 @@ async function assignmentsView(ctx, c, role) {
       upStatus,
       h('form', { class: 'stack-form', onsubmit: (e) => e.preventDefault() },
         h('div', { class: 'field' }, h('label', { for: 'upload-file' }, 'Notebook'), file),
-        aid.el, title.el,
+        aid.el, title.el, kind.el,
         h('label', { class: 'check' }, agents, " Allow students' own AI agents (through MCP)"),
         h('label', { class: 'check' }, publish, ' Publish now (otherwise it stays a draft that only staff see)'),
         h('div', { class: 'actions' }, actionButton('Upload', upload, { kind: 'primary', status: upStatus }))),
@@ -457,7 +460,7 @@ async function studentPage(render) {
   }
 }
 
-const A_TABS = [['submissions', 'Submissions'], ['conversations', 'Conversations'], ['questions', 'Questions']];
+const A_TABS = [['submissions', 'Submissions'], ['conversations', 'Conversations'], ['questions', 'Questions'], ['settings', 'Settings']];
 
 export async function assignmentPage(ctx, ch, aid, tab) {
   const c = await loadCourse(ctx, ch);
@@ -471,16 +474,84 @@ export async function assignmentPage(ctx, ch, aid, tab) {
     throw err;
   }
   tab = tab || 'submissions';
-  const entry = A_TABS.find(([k]) => k === tab);
+  const aTabs = A_TABS.filter(([k]) => k !== 'settings' || c.your_role === 'instructor');
+  const entry = aTabs.find(([k]) => k === tab);
   if (!entry) return null;
   const here = `${coursePath(ch)}/assignments/${enc(aid)}`;
   ctx.setCrumbs([[c.course_name, coursePath(ch)], ['Assignments', `${coursePath(ch)}/assignments`], [a.title || aid, null]]);
-  const view = { submissions: submissionsView, conversations: conversationsView, questions: questionsView }[tab];
+  const view = { submissions: submissionsView, conversations: conversationsView, questions: questionsView, settings: aSettingsView }[tab];
   return [
-    h('h1', {}, a.title || aid, ' ', badge(...(STATUS[a.status] || [a.status]))),
+    h('h1', {}, a.title || aid, ' ', badge(...(STATUS[a.status] || [a.status])), ' ', kindBadge(a)),
     h('p', { class: 'muted' }, `${aid} · ${a.num_questions} questions · ${fmt.int(a.total_points)} points · version ${a.version}`),
-    tabs(A_TABS.map(([k, l]) => [l, k === 'submissions' ? here : `${here}/${k}`, k === tab])),
+    h('p', { class: 'muted', 'data-schedule': '' }, scheduleText(a)),
+    tabs(aTabs.map(([k, l]) => [l, k === 'submissions' ? here : `${here}/${k}`, k === tab])),
     await view(ctx, c, a),
+  ];
+}
+
+function scheduleText(a) {
+  const parts = [a.tutor ? 'Tutor on' : 'Tutor off', a.graded ? 'graded' : 'not graded'];
+  parts.push(a.open_at ? `opens ${when(a.open_at)}` : 'open now');
+  if (a.due_at) parts.push(`due ${when(a.due_at)}`);
+  return parts.join(' · ');
+}
+
+async function aSettingsView(ctx, c, a) {
+  const ch = c.course_handle;
+  const base = `${apiCourse(ch)}/assignments/${enc(a.assignment_id)}`;
+  const status = statusLine();
+  const kind = field('Kind', { tag: 'select', options: Object.entries(KIND), value: a.kind }, KIND_HINT[a.kind]);
+  kind.input.addEventListener('change', () => { kind.el.querySelector('.hint').textContent = KIND_HINT[kind.input.value]; });
+  const tutor = field('Tutor', { tag: 'select', value: a.tutor ? 'on' : 'off', options: [['on', 'On: the tutor answers students'], ['off', 'Off: the tutor refuses']] },
+    "Changing the kind resets this to the kind's default. Off only stops AI-TA's tutor: a quiz that must be done without any AI needs invigilation.");
+  const openAt = field('Opens', { type: 'datetime-local', value: toLocalInput(a.open_at) }, 'Empty: open as soon as it is published. Before this, students cannot get the notebook, the tutor or submit.');
+  const dueAt = field('Due', { type: 'datetime-local', value: toLocalInput(a.due_at) }, `In your time zone (${Intl.DateTimeFormat().resolvedOptions().timeZone}). Empty: no due date.`);
+  const lp = a.late_policy || { mode: 'accept' };
+  const mode = field('Late work', { tag: 'select', value: lp.mode, options: [['accept', 'Accept it, marked late'], ['penalty', 'Accept it with a penalty'], ['refuse', 'Refuse it']] });
+  const pen = field('Penalty per started day (%)', { type: 'number', min: 0, max: 100, step: 'any', value: lp.penalty_percent_per_day || 0 });
+  const cut = field('Refuse after (days late)', { type: 'number', min: 0, step: 'any', value: lp.cutoff_days ?? '' }, 'Empty: no limit.');
+  const showPenalty = () => { pen.el.hidden = cut.el.hidden = mode.input.value !== 'penalty'; };
+  mode.input.addEventListener('change', showPenalty);
+  showPenalty();
+  const save = async () => {
+    const body = { open_at: fromLocalInput(openAt.input.value), due_at: fromLocalInput(dueAt.input.value),
+      late_policy: { mode: mode.input.value, penalty_percent_per_day: Number(pen.input.value) || 0,
+        cutoff_days: mode.input.value === 'penalty' && cut.input.value ? Number(cut.input.value) : null } };
+    if (kind.input.value !== a.kind) body.kind = kind.input.value;
+    else body.tutor = tutor.input.value === 'on';
+    const r = await api(base, { method: 'PATCH', body });
+    const lms = r.lms ? (r.lms.error ? ` The LMS grade column was not updated: ${r.lms.error}`
+      : ` LMS grade column: ${Object.values(r.lms.dates).join(', ')}.`) : '';
+    ctx.refresh(`Saved.${lms}`);
+  };
+
+  const students = (await api(`${apiCourse(ch)}/members?status=active`)).members.filter((m) => m.role === 'student');
+  const extStatus = statusLine();
+  const who = field('Student', { tag: 'select', options: students.map((m) => [m.email, m.name ? `${m.name} (${m.email})` : m.email]) });
+  const until = field('New due date', { type: 'datetime-local', value: toLocalInput(a.due_at) });
+  const grant = async () => {
+    if (!who.input.value || !until.input.value) throw new Error('Choose a student and a date.');
+    await api(`${base}/extensions/${enc(who.input.value)}`, { method: 'PUT', body: { due_at: fromLocalInput(until.input.value) } });
+    ctx.refresh(`Extension given to ${who.input.value}.`);
+  };
+  return [
+    status,
+    h('form', { class: 'stack-form', onsubmit: (e) => e.preventDefault() },
+      kind.el, tutor.el, openAt.el, dueAt.el, mode.el, pen.el, cut.el,
+      h('div', { class: 'actions' }, actionButton('Save', save, { kind: 'primary', status }))),
+    h('h2', {}, 'Extensions'),
+    h('p', { class: 'muted' }, 'A student with an extension has their own due date; the late rule counts from it.'),
+    extStatus,
+    table([
+      { label: 'Student', cell: (e) => e.email },
+      { label: 'Due', cell: (e) => when(e.due_at) },
+      { label: '', cell: (e) => actionButton('Remove', async () => {
+        await api(`${base}/extensions/${enc(e.email)}`, { method: 'DELETE' });
+        ctx.refresh(`Extension for ${e.email} removed.`);
+      }, { confirm: `Remove ${e.email}'s extension?`, status: extStatus }) },
+    ], a.extensions || [], { empty: 'No extensions.', rowAttrs: (e) => ({ 'data-extension': e.email }) }),
+    students.length ? h('form', { class: 'inline-form', onsubmit: (e) => e.preventDefault() }, who.el, until.el,
+      actionButton('Give extension', grant, { kind: 'primary', status: extStatus })) : null,
   ];
 }
 
@@ -517,6 +588,14 @@ async function submissionsView(ctx, c, a) {
   };
 
   const ungraded = submissions.length - graded.length;
+  if (!a.graded) {
+    return [h('p', {}, `${submissions.length} of ${plural(students.length, 'student')} submitted. This is practice: it is not graded.`),
+      table([
+        { label: 'Student', cell: (s) => [link(`${coursePath(ch)}/assignments/${enc(aid)}/submissions/${enc(s.student)}`, names[s.student] || s.student)] },
+        { label: 'Attempt', cell: (s) => s.attempt, cls: 'num' },
+        { label: 'Submitted', cell: (s) => [when(s.submitted_at), s.late && h('div', {}, lateBadge(s.late))] },
+      ], submissions, { empty: 'No submissions yet.', rowAttrs: (s) => ({ 'data-student': s.student }) })];
+  }
   return [
     h('p', {}, `${submissions.length} of ${plural(students.length, 'student')} submitted · ${graded.length} graded · ${released.length} released`),
     status,
@@ -536,7 +615,7 @@ async function submissionsView(ctx, c, a) {
       { label: 'Student', cell: (s) => [link(`${coursePath(ch)}/assignments/${enc(aid)}/submissions/${enc(s.student)}`, names[s.student] || s.student),
         names[s.student] && h('div', { class: 'muted small' }, s.student)] },
       { label: 'Attempt', cell: (s) => s.attempt, cls: 'num' },
-      { label: 'Submitted', cell: (s) => when(s.submitted_at) },
+      { label: 'Submitted', cell: (s) => [when(s.submitted_at), s.late && h('div', {}, lateBadge(s.late))] },
       { label: 'Grade', cell: (s) => (s.total === undefined ? (s.status === 'grading_error' ? badge('Error', 'bad') : '—') : `${fmt.int(s.total)} / ${fmt.int(s.max)}`), cls: 'num' },
       { label: 'Released', cell: (s) => (s.total === undefined ? '' : s.released ? badge('Released', 'ok') : badge('Not yet', 'pending')) },
     ], submissions, { empty: 'No submissions yet.', rowAttrs: (s) => ({ 'data-student': s.student }) }),
@@ -604,7 +683,8 @@ export async function submissionPage(ctx, ch, aid, student) {
   return [
     h('h1', {}, student),
     h('p', { class: 'muted' }, `Attempt ${s.attempt} · submitted ${when(s.submitted_at)}`,
-      g ? ` · ${fmt.int(g.total)} / ${fmt.int(g.max)} · ${g.released ? 'released' : 'not released'}` : ' · not graded'),
+      g ? ` · ${fmt.int(g.total)} / ${fmt.int(g.max)}${g.late_penalty_percent ? ` (${fmt.int(g.raw_total)} before the ${g.late_penalty_percent}% late penalty)` : ''} · ${g.released ? 'released' : 'not released'}` : ' · not graded',
+      s.late ? [' ', lateBadge(s.late)] : null),
     a.assignment.questions.map((q) => {
       const r = (s.responses || {})[q.id] || {};
       const gq = g && g.questions[q.id];
