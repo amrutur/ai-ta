@@ -238,6 +238,7 @@ With v2 enabled, also run the data migrations listed in *Staging service → Dat
 | `AITA_PUBLIC_URL` | Public origin, used in LTI redirect URIs | `https://ai-ta-xxxx.a.run.app` |
 | `LTI_TOOL_KEY_SECRET` | Secret Manager version with the LTI tool private key(s) | `projects/ai-ta-486602/secrets/lti-tool-key/versions/latest` |
 | `LTI_TOOL_PRIVATE_KEYS` | The same PEM text directly (local runs) | |
+| `AITA_GITHUB_TOKEN` | Read-only GitHub token for project submissions in private repositories; inject it from Secret Manager with `--update-secrets` (see "GitHub access for projects") | `aita-github-token:latest` |
 
 ## Troubleshooting
 
@@ -262,6 +263,7 @@ docker run -p 8080:8080 \
 ## Security Checklist
 
 - [ ] All secrets stored in Secret Manager (not in environment variables)
+- [ ] v2 projects: `AITA_GITHUB_TOKEN` comes from Secret Manager (`--update-secrets`), read-only, scoped to the course organisation, expiring after the term
 - [ ] OAuth redirect URIs properly configured
 - [ ] Instructor emails configured correctly
 - [ ] Service account permissions reviewed
@@ -365,6 +367,48 @@ AI-TA acts as an LTI 1.3 tool (ARCHITECTURE §7). The steps below are one-time s
 In Moodle, also enable the Assignment and Grade Services, Names and Role Provisioning, and Deep Linking options for the tool. See docs/v2/MOODLE_DEV.md for the complete tool form.
 
 The first time an instructor launches the tool from an LMS course, they can create an AI-TA course or link an existing one. Students who launch before that see a "not set up yet" page. After the course is set up, each launch shows a one-time connect key that the notebook client exchanges for a token.
+
+## GitHub access for projects (v2)
+
+Students submit a project as a PDF write-up plus a GitHub repository (ARCHITECTURE §9.5). When they submit, AI-TA reads the repository through the GitHub API: it pins the commit and checks the outputs directory. When staff ask for AI review drafts, it reads the code, markdown and outputs.
+
+- **Public repositories** need no setup. Without a token, though, GitHub allows only 60 API requests an hour from the service's address, and one review uses dozens. Set a token even if every repository is public.
+- **Private repositories** (for example GitHub Classroom repositories in the course's organisation) can't be submitted without a token. Students get "AI-TA can't find …/… — ask your instructor".
+
+**One-time setup, per course organisation.** The instructor or the organisation owner does steps 1 and 2; whoever deploys the service does step 3.
+
+1. **Create a fine-grained personal access token** (GitHub → Settings → Developer settings → Fine-grained tokens):
+   - Resource owner: the course organisation (for example `cp260-2027-perception`).
+   - Repository access: *All repositories*, so it also covers repositories created later in the term.
+   - Repository permissions: *Contents: Read-only*. *Metadata: Read-only* is added automatically. Nothing else.
+   - Expiration: after the end of term.
+
+   If the organisation requires approval for fine-grained tokens, an owner approves it under the organisation's Settings → Personal access tokens.
+2. **Store it in Secret Manager** and let the runtime account read it:
+
+   ```bash
+   printf '%s' "github_pat_…" | gcloud secrets create aita-github-token --data-file=- --project=$PROJECT_ID
+   gcloud secrets add-iam-policy-binding aita-github-token --project=$PROJECT_ID \
+     --member=serviceAccount:$RUNTIME_SA --role=roles/secretmanager.secretAccessor
+   ```
+
+3. **Give it to the service** as the environment variable `AITA_GITHUB_TOKEN`. Use `--update-secrets`, which keeps the other variables (never `--set-env-vars`):
+
+   ```bash
+   gcloud run services update $SERVICE --region $REGION --project=$PROJECT_ID \
+     --update-secrets AITA_GITHUB_TOKEN=aita-github-token:latest
+   ```
+
+   Do the same on staging and on production. Later redeploys keep the setting.
+
+**Check it.** As a test student, submit a project with a private repository from the organisation. The submission should report the commit. Without the token it answers 422 "can't find".
+
+**Rotating or more than one course.** To rotate the token, add a new secret version (`gcloud secrets versions add aita-github-token --data-file=-`) and redeploy, or run the update command again. The value is read when an instance starts. A token covers one organisation, and the service holds one token, so courses in different organisations need a token that covers all of them. A GitHub App per organisation would remove that limit; it is not built yet.
+
+**Things to know:**
+- The token can read every repository in the organisation, so a student could name a classmate's repository. The staff submissions list shows each submission's repository and flags any repository submitted by more than one student.
+- AI-TA only reads repositories. It never writes to them.
+- If GitHub refuses or rate-limits a request, students and staff get a "try again in a few minutes" message, and the service logs show the GitHub status.
 
 ## Staging service
 
