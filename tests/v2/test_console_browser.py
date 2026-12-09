@@ -177,3 +177,174 @@ def test_phone_width_has_no_sideways_scroll(page, server, world):
     page.set_viewport_size({"width": 375, "height": 740})
     sign_in(page, server, PROF, "Prof Essor With A Rather Long Name")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+# --------------------------------------------------------------- step 2: platform pages
+
+def as_admin(page, server, path="/console/platform"):
+    page.goto(f"{server}/_test/login?email={ADMIN}&name=Ada Admin")
+    page.goto(server + path)
+    page.wait_for_selector("main .tabs")
+
+
+def confirm(page, button_text):
+    page.click(f"main button:text-is('{button_text}')")
+    page.click("main .confirm button:text-is('Yes')")
+
+
+def flashed(page, text):
+    """Wait for the confirmation of *this* action (an earlier one may still be shown)."""
+    page.wait_for_selector(f".flash:has-text({text!r})")
+
+
+def test_platform_pages_are_for_platform_admins_only(page, server, world):
+    sign_in(page, server, OA)
+    for tab in ("", "/orgs", "/models"):
+        page.goto(f"{server}/console/platform{tab}")
+        page.wait_for_selector("main h1")
+        assert page.inner_text("main h1") == "Page not found"
+
+
+def test_institutions_approve_edit_suspend(page, server, world, client):
+    assert client.post("/v2/orgs", json={"org_id": "newu", "name": "New University"},
+                       headers=bearer("dean@newu.edu")).status_code == 201
+    as_admin(page, server)
+    assert "1 waiting for approval: New University" in page.inner_text("main .notice")
+    row = page.locator("tr[data-org=newu]")
+    assert "Pending" in row.inner_text()
+
+    row.locator("button:text-is('Approve')").click()
+    page.click("main .confirm button:text-is('Yes')")
+    flashed(page, "New University: approved.")
+    assert "Active" in page.locator("tr[data-org=newu]").inner_text()
+    assert page.locator("main .notice").count() == 0
+
+    page.locator("tr[data-org=newu] button:text-is('Edit')").click()
+    page.fill("tr.editor input[type=number]", "50000")
+    page.fill("tr.editor >> nth=0 >> input >> nth=1", "pilot")
+    page.click("tr.editor button:text-is('Save')")
+    flashed(page, "New University: saved.")
+    cells = page.locator("tr[data-org=newu]").inner_text()
+    assert "50,000" in cells and "pilot" in cells
+
+    page.locator("tr[data-org=newu] button:text-is('Suspend')").click()
+    page.click("main .confirm button:text-is('Yes')")
+    flashed(page, "New University: suspended.")
+    assert "Suspended" in page.locator("tr[data-org=newu]").inner_text()
+    assert page.errors == []
+
+
+def test_admins_add_and_remove(page, server, world):
+    as_admin(page, server, "/console/platform/admins")
+    assert "Set in the deployment" in page.inner_text("main table")
+    page.fill("main input[type=email]", "not-an-email")
+    page.click("main form button:text-is('Add')")
+    assert "valid e-mail" in page.inner_text("main .status")
+    page.fill("main input[type=email]", "ops@iisc.ac.in")
+    page.click("main form button:text-is('Add')")
+    flashed(page, "is now a platform admin")
+    assert "ops@iisc.ac.in" in page.inner_text("main table")
+    confirm(page, "Remove")
+    flashed(page, "no longer a platform admin")
+    assert "ops@iisc.ac.in" not in page.inner_text("main table")
+    assert page.errors == []
+
+
+def test_lms_connect_check_disable(page, server, world, monkeypatch):
+    from v2.lti import jwks as lti_jwks
+
+    async def keys(url):
+        assert url == "https://moodle.iisc.ac.in/mod/lti/certs.php"
+        return {"keys": [{"kid": "m1"}]}
+    monkeypatch.setattr(lti_jwks, "http_fetch", keys)
+
+    as_admin(page, server, "/console/platform/lti")
+    assert "No LMS is connected yet." in page.inner_text("main")
+    page.click("main details.box summary")
+    assert "/v2/lti/launch" in page.inner_text("main details.box")
+
+    form = page.locator("main form").last
+    form.get_by_label("Name").fill("IISc Moodle")
+    form.get_by_label("Issuer (Platform ID)").fill("https://moodle.iisc.ac.in/")
+    form.get_by_label("Client ID").fill("client-123")
+    form.locator("button:text-is('Fill in Moodle URLs from the issuer')").click()
+    assert form.get_by_label("Public keyset URL").input_value() == "https://moodle.iisc.ac.in/mod/lti/certs.php"
+    form.get_by_label("Deployment IDs").fill("1, 2")
+    form.get_by_label("Institution").select_option("iisc")
+    form.get_by_label("Trusted e-mail domains").fill("iisc.ac.in")
+    form.locator("button:text-is('Connect')").click()
+    flashed(page, "IISc Moodle: connected.")
+    text = page.inner_text("main table")
+    assert "IISc Moodle" in text and "client-123" in text and "IISc" in text and "iisc.ac.in" in text
+
+    page.click("main table button:text-is('Check')")
+    page.wait_for_selector("main .status.ok")
+    assert "keys were fetched (1)" in page.inner_text("main .status.ok")
+
+    page.click("main table button:text-is('Disable')")
+    page.click("main .confirm button:text-is('Yes')")
+    flashed(page, "IISc Moodle: disabled.")
+    assert "Disabled" in page.inner_text("main table")
+    assert page.errors == []
+
+
+def test_models_save_failure_and_restore(page, server, world, monkeypatch):
+    import model_registry
+
+    async def probe(model, timeout_s=30.0):
+        return ("gone" not in model, "404 Not Found" if "gone" in model else "ok")
+    monkeypatch.setattr(model_registry, "probe_model", probe)
+
+    as_admin(page, server, "/console/platform/models")
+    tutor = page.get_by_label("tutor", exact=True)
+    default = tutor.input_value()
+    tutor.fill("model-gone, other")
+    page.click("main button:text-is('Save')")
+    page.wait_for_selector("main .status.error")
+    assert "model-gone: 404 Not Found" in page.inner_text("main .status.error")
+    page.errors.clear()             # the browser logs that deliberate 400
+
+    page.get_by_label("tutor", exact=True).fill("model-new, model-backup")
+    page.click("main button:text-is('Save')")
+    flashed(page, "Model chains saved.")
+    assert page.get_by_label("tutor", exact=True).input_value() == "model-new, model-backup"
+    assert model_registry.get_registry()["tutor"] == ["model-new", "model-backup"]
+
+    confirm(page, "Restore the defaults")
+    flashed(page, "Restored the shipped model chains.")
+    assert page.get_by_label("tutor", exact=True).input_value() == default
+    assert page.errors == []
+
+
+def test_limits_quota_and_media(page, server, world):
+    as_admin(page, server, "/console/platform/limits")
+    page.get_by_label("Default monthly token quota").fill("1000000")
+    page.locator("main form").first.locator("button:text-is('Save')").click()
+    flashed(page, "Default quota saved.")
+    assert page.get_by_label("Default monthly token quota").input_value() == "1000000"
+
+    video = page.locator("fieldset", has_text="Video").get_by_label("Largest file (MB)")
+    video.fill("750")
+    page.click("main button:text-is('Save media limits')")
+    flashed(page, "Media limits saved.")
+    assert page.locator("fieldset", has_text="Video").get_by_label("Largest file (MB)").input_value() == "750"
+    confirm(page, "Restore the defaults")
+    flashed(page, "Media limits restored to the defaults.")
+    assert page.locator("fieldset", has_text="Video").get_by_label("Largest file (MB)").input_value() != "750"
+    assert page.errors == []
+
+
+def test_usage_month_picker(page, server, world):
+    as_admin(page, server, "/console/platform/usage")
+    assert "No model calls in" in page.inner_text("main")
+    page.fill("main input[type=month]", "2026-01")
+    page.dispatch_event("main input[type=month]", "change")
+    page.wait_for_url("**/console/platform/usage?month=2026-01")
+    page.wait_for_selector("text=No model calls in 2026-01.")
+    assert page.errors == []
+
+
+def test_platform_tabs_fit_a_phone(page, server, world):
+    page.set_viewport_size({"width": 375, "height": 740})
+    as_admin(page, server)
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

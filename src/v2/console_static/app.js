@@ -1,6 +1,7 @@
 // The AI-TA console: one page per path under /console, rendered from the /v2 API.
 import { api } from './api.js';
 import { badge, h, link } from './dom.js';
+import { platformPage } from './platform.js';
 
 const main = document.getElementById('main');
 
@@ -10,30 +11,52 @@ const ROLE_LABEL = { instructor: 'Instructor', ta: 'Teaching assistant', student
 
 const routes = [
   [/^\/console\/?$/, home],
-  [/^\/console\/platform\/?$/, platformPage],
+  [/^\/console\/platform(?:\/([a-z]+))?\/?$/, (tab) => platformPage(ctx, tab || undefined)],
   [/^\/console\/orgs\/([^/]+)\/?$/, orgPage],
   [/^\/console\/courses\/([^/]+)\/?$/, coursePage],
 ];
 
-let me = null;            // /v2/me, refreshed on every full page load
+let me = null;            // /v2/me, refreshed on every full page load and after changes
+let flash = null;         // a message to show once, after the next render
+
+// What page modules get: the signed-in person, breadcrumbs, and ways to move on.
+const ctx = {
+  get me() { return me; },
+  setCrumbs,
+  navigate,
+  /** Re-render the current page (fresh data), then show `message`. */
+  refresh(message) {
+    flash = message || null;
+    me = null;
+    return render();
+  },
+};
 
 async function render() {
   const path = location.pathname;
+  const keepScroll = flash !== null;
+  const y = window.scrollY;
   setCrumbs([]);
-  main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+  if (!keepScroll) main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
   try {
     if (!me) me = await api('/me');
     document.getElementById('who').textContent = me.name ? `${me.name} (${me.email})` : me.email;
+    let nodes = null;
     for (const [re, view] of routes) {
       const m = path.match(re);
       if (m) {
-        const params = m.slice(1).map(decodeURIComponent);
-        main.replaceChildren(...[await view(...params)].flat(Infinity).filter(Boolean));
-        return;
+        const params = m.slice(1).map((p) => (p === undefined ? p : decodeURIComponent(p)));
+        nodes = await view(...params);
+        break;
       }
     }
-    main.replaceChildren(...notFound());
+    const out = nodes ? [nodes].flat(Infinity).filter(Boolean) : notFound();
+    if (flash) out.unshift(h('div', { class: 'flash', role: 'status' }, flash));
+    flash = null;
+    main.replaceChildren(...out);
+    if (keepScroll) window.scrollTo(0, y);
   } catch (err) {
+    flash = null;
     if (err.status === 401) return;           // api() is already redirecting to sign-in
     main.replaceChildren(errorBox(err.message, () => { me = null; render(); }));
   }
@@ -136,13 +159,6 @@ function home() {
     );
   }
   return out;
-}
-
-function platformPage() {
-  setCrumbs([['Platform', null]]);
-  if (!me.platform_admin) return notFound();
-  return [h('h1', {}, 'Platform administration'),
-    comingSoon('Institutions, platform admins, LMS connections, models and usage')];
 }
 
 function orgPage(orgId) {

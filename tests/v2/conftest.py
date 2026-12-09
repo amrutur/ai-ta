@@ -140,10 +140,12 @@ def ndjson(resp) -> list[dict]:
 
 @pytest.fixture(autouse=True)
 def _fresh_cache():
+    import model_registry
     from v2 import cache
     cache.clear()
     yield
     cache.clear()
+    model_registry.reset_state()      # model chains saved by a test must not leak into the next
 
 
 # ---------------------------------------------------------------------------

@@ -6,8 +6,8 @@
 #      example a Cloud Run secret mounted as a file). It only needs the keys
 #      it changes; it is deep-merged over this file.
 #   3. Runtime overrides in Firestore platform/config, editable without a
-#      redeploy, for these keys only: model_registry (POST
-#      /update_global_config), default_quota and media_limits.
+#      redeploy, for these keys only: model_registry (the console's
+#      Platform → Models, PUT /v2/platform/models; or v1 POST /update_global_config), default_quota and media_limits.
 #   4. Per-course overrides set by the platform operator (never by
 #      instructors): courses/{ch}.media_limits.
 #

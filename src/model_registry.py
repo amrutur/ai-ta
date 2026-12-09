@@ -29,6 +29,7 @@ retrieval. See ``rag.EMBEDDING_MODEL_NAME``.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
 from collections.abc import Iterable
@@ -98,6 +99,23 @@ def set_overrides(overrides: dict[str, Iterable[str]] | None) -> None:
     logging.info("Model registry overrides set: %s", _overrides)
 
 
+_synced_from: Any = None
+
+
+def sync_overrides(overrides: dict[str, Iterable[str]] | None) -> None:
+    """Apply *overrides* if they differ from the last ones synced.
+
+    v2 calls this with the cached ``platform/config.model_registry`` before
+    choosing a model, so a change saved by one instance reaches every
+    instance within the cache's lifetime, without a restart.
+    """
+    global _synced_from
+    if overrides == _synced_from:
+        return
+    _synced_from = copy.deepcopy(overrides)
+    set_overrides(overrides)
+
+
 def get_registry() -> dict[str, list[str]]:
     """Return the effective registry (defaults merged with overrides)."""
     reg = {k: list(v) for k, v in default_chains().items()}
@@ -146,8 +164,10 @@ def unhealthy_models() -> dict[str, dict[str, Any]]:
 
 def reset_state() -> None:
     """Clear overrides and health state (used by tests)."""
+    global _synced_from
     _overrides.clear()
     _unhealthy.clear()
+    _synced_from = None
 
 
 # ---------------------------------------------------------------------------

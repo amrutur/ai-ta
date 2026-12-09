@@ -70,6 +70,11 @@ class Store:
     async def get_platform_config_cached(self) -> dict:
         return dict(await self._cached("platform", (), self.get_platform_config))
 
+    async def update_platform_config(self, fields: dict) -> None:
+        """Replace each top-level field wholesale (a None value clears it)."""
+        await self.db.collection("platform").document("config").set(fields, merge=list(fields))
+        cache.invalidate(self.db, "platform")
+
     # -- users ---------------------------------------------------------------
 
     def _user(self, email: str):
@@ -92,6 +97,10 @@ class Store:
 
     async def set_platform_roles(self, email: str, roles: list[str]) -> None:
         await self._user(email).set({"email": norm_email(email), "platform_roles": sorted(set(roles))}, merge=True)
+
+    async def list_platform_admins(self) -> list[dict]:
+        q = self._where(self.db.collection("users"), "platform_roles", "array_contains", "platform_admin")
+        return [s.to_dict() async for s in q.stream()]
 
     # -- orgs ----------------------------------------------------------------
 

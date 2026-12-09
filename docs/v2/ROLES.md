@@ -47,17 +47,17 @@ The developer has no runtime privileges: deployment and data belong to the deplo
 | Deploy and redeploy the service | Done | `docs/DEPLOYMENT.md` (production, and the *Staging service* section) |
 | Secrets, signing keys, OAuth client | Done | Secret Manager and env vars; `docs/DEPLOYMENT.md` |
 | Storage bucket, Firestore database, TTLs | Done | `docs/DEPLOYMENT.md` |
-| Grant platform-admin rights to a person | API only (8, step 2) | `POST /v2/platform/admins {email}` |
-| Choose models and fail-over chains | v1 only, then Planned (8, step 2) | v1 `/update_global_config`; v2 reads the model registry from platform config |
-| Set media size limits | API only (8, step 2) | `PUT /v2/media-limits` (platform default) and per course |
-| See usage across institutions | API only (8, step 2) | `GET /v2/platform/usage` |
+| Grant or remove platform-admin rights | Done | Console: *Platform → Admins* (`POST /v2/platform/admins`) |
+| Choose models and fail-over chains | Done | Console: *Platform → Models*; each model is checked before saving, and every instance picks the change up without a restart (`PUT /v2/platform/models`) |
+| Set media size limits and the default token quota | Done | Console: *Platform → Limits* (`PUT /v2/platform/media-limits`, `/default-quota`); a single course's limits: `PUT /v2/courses/{ch}/media-limits` (API only) |
+| See usage across institutions | Done | Console: *Platform → Usage*, by month, against each quota |
 
 ### 2.2 Institutions (orgs)
 
 | Action | Status | How |
 |---|---|---|
 | An institution asks to join | API only (8, step 1) | Anyone signed in: `POST /v2/orgs {org_id, name}`; the org starts *pending* and the requester becomes its org admin |
-| Approve, suspend, set plan and quota | API only (8, step 2) | `PATCH /v2/platform/orgs/{org}` `{status, plan, quota}` |
+| Approve, suspend, set plan and quota | Done | Console: *Platform → Institutions*; requests waiting for approval are listed first |
 | Billing | Planned (9) | Stripe, metered from the usage ledger |
 
 ### 2.3 Connecting an LMS (Moodle today)
@@ -65,8 +65,8 @@ The developer has no runtime privileges: deployment and data belong to the deplo
 | Action | Status | How |
 |---|---|---|
 | Register AI-TA as an LTI 1.3 tool in the LMS | Done | `docs/v2/MOODLE_DEV.md` (tool settings table) |
-| Register the LMS with AI-TA | API only (8, step 2) | `POST /v2/platform/lti/registrations`; check with `scripts/v2_lti_check.py` |
-| Allow LMS e-mails to be trusted for an institution's domains | API only (8, step 2) | `email_domains` on the registration (ARCHITECTURE §7.1) |
+| Register the LMS with AI-TA | Done | Console: *Platform → LMS connections* shows the settings to enter in the LMS, registers it (Moodle URLs filled in from the issuer), checks its keys, and disables it |
+| Allow LMS e-mails to be trusted for an institution's domains | Done | *Trusted e-mail domains* on the LMS connection (ARCHITECTURE §7.1) |
 | Canvas, Blackboard, D2L | Planned | Same LTI 1.3 code; needs a walk-through per LMS |
 
 ---

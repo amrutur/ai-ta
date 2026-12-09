@@ -2,9 +2,10 @@
 // Writes carry X-AITA-Console, which the server requires for cookie-authenticated writes.
 
 export class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, detail = null) {
     super(message);
     this.status = status;
+    this.detail = detail;     // the server's structured detail, when it sent one
   }
 }
 
@@ -36,9 +37,10 @@ export async function api(path, { method = 'GET', body } = {}) {
   if (!res.ok) {
     const detail = data && data.detail;
     const message = typeof detail === 'string' ? detail
-      : Array.isArray(detail) ? detail.map((d) => d.msg).join('; ')
+      : Array.isArray(detail) ? detail.map((d) => d.msg.replace(/^Value error, /, '')).join('; ')
+      : detail && typeof detail.message === 'string' ? detail.message
       : `Request failed (${res.status}).`;
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, detail);
   }
   return data;
 }

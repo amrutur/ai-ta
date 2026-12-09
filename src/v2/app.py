@@ -13,6 +13,7 @@ from v2 import (
     routes_courses,
     routes_me,
     routes_orgs,
+    routes_platform,
     routes_submissions,
     routes_threads,
     routes_usage,
@@ -27,6 +28,7 @@ def build_router() -> APIRouter:
     router.include_router(device_auth.router)
     router.include_router(routes_me.router)
     router.include_router(routes_orgs.router)
+    router.include_router(routes_platform.router)
     router.include_router(routes_courses.router)
     router.include_router(routes_assignments.router)
     router.include_router(routes_threads.router)

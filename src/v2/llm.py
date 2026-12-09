@@ -205,10 +205,14 @@ class GenaiLLM:
 _llm: GenaiLLM | None = None
 
 
-def get_llm() -> LLM:
+async def get_llm() -> LLM:
     global _llm
+    from v2.authz import get_store
+    # Model chains saved in the console (platform/config.model_registry) reach
+    # every instance through the cached platform config, without a restart.
+    platform_doc = await get_store().get_platform_config_cached()
+    model_registry.sync_overrides(platform_doc.get("model_registry") or {})
     if _llm is None:
-        from v2.authz import get_store
         _llm = GenaiLLM(caches=llm_cache.ContextCaches(llm_cache.StoreRegistry(get_store),
                                                        model_registry._client))
     return _llm
