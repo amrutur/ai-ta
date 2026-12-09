@@ -213,6 +213,8 @@ gcloud run deploy $SERVICE_NAME \
   --platform managed
 ```
 
+With v2 enabled, also run the data migrations listed in *Staging service → Data migrations after a redeploy* against the production database (`--database ai-ta`).
+
 ## Environment Variables Reference
 
 | Variable | Description | Example |
@@ -534,6 +536,24 @@ Check the new revision:
 gcloud run services logs read $SERVICE --region $REGION --limit 30   # no startup errors
 curl -s $STAGING_URL/v2/lti/jwks                                     # responds, with one key
 ```
+
+Then run any data migrations the new code needs (next section).
+
+### Data migrations after a redeploy
+
+Some changes need a one-off script against the database, run after the new revision is serving. Each runs once per database: staging (`$STAGING_DB`), and production (`ai-ta`) when v2 goes there. The scripts only report what they would change unless given `--apply`, and running one again is harmless. Run them from the repo, with your own credentials:
+
+| Since | Script | Why | Run on |
+|---|---|---|---|
+| 2026-12-09 (71ea8a4, console step 1) | `scripts/v2_backfill_org_index.py` | `/v2/me` and the console's home page list a person's institutions from a per-user index. Memberships created before this change are not in it, so their holders would not see their institution. | staging: not yet; production: not yet |
+
+```bash
+TOKEN="$(gcloud auth print-access-token)"
+python scripts/v2_backfill_org_index.py --project $PROJECT_ID --database $STAGING_DB --token "$TOKEN"           # report
+python scripts/v2_backfill_org_index.py --project $PROJECT_ID --database $STAGING_DB --token "$TOKEN" --apply   # write
+```
+
+For production, use `--database ai-ta`. After a run with `--apply`, update the "Run on" column with the date, so the next deploy knows what is left.
 
 To go back to an earlier build, deploy its tag. `gcloud artifacts docker tags list $IMAGE` lists the tags:
 
