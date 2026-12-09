@@ -348,3 +348,142 @@ def test_platform_tabs_fit_a_phone(page, server, world):
     page.set_viewport_size({"width": 375, "height": 740})
     as_admin(page, server)
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+# --------------------------------------------------------------- step 3: institution pages
+
+def test_register_an_institution(page, server, world):
+    sign_in(page, server, "dean@newu.edu", "Dean")
+    page.click("main a:text-is('register your institution')")
+    page.wait_for_url("**/console/orgs/new")
+    page.get_by_label("Institution name").fill("New University")
+    assert page.get_by_label("Short name").input_value() == "new-university"
+    page.click("main button:text-is('Register')")
+    page.wait_for_url("**/console/orgs/new-university")
+    flashed(page, "waits for the platform's approval")
+    assert "waiting for approval" in page.inner_text("main .notice")
+    # Taken short names are refused with the server's message.
+    page.goto(f"{server}/console/orgs/new")
+    page.get_by_label("Institution name").fill("IISc again")
+    page.get_by_label("Short name").fill("iisc")
+    page.click("main button:text-is('Register')")
+    page.wait_for_selector("main .status:has-text('already exists')")
+    page.errors.clear()                                  # the deliberate 409
+
+
+def test_instructor_joins_and_is_approved(page, server, world, client):
+    sign_in(page, server, "lec@iisc.ac.in", "Lec Turer")
+    page.goto(f"{server}/console/orgs/iisc/join")
+    page.wait_for_selector("main h1:text-is('Join IISc')")
+    page.click("main button:text-is('Ask to join')")
+    flashed(page, "Request sent.")
+    assert "waiting for its administrator" in page.inner_text("main .notice")
+
+    sign_in(page, server, OA, "Head")
+    page.click(".card:has-text('IISc')")
+    page.wait_for_url("**/console/orgs/iisc")
+    assert "/console/orgs/iisc/join" in page.inner_text("main code.copyable")
+    row = page.locator("tr[data-member='lec@iisc.ac.in']")
+    row.locator("button:text-is('Approve')").click()
+    flashed(page, "lec@iisc.ac.in approved.")
+    assert client.get("/v2/me", headers=bearer("lec@iisc.ac.in")).json()["orgs"][0]["status"] == "active"
+    assert page.errors == []
+
+
+def test_decline_and_ask_again(page, server, world, client):
+    client.post("/v2/orgs/iisc/join", headers=bearer("x@gmail.com"))
+    as_oa = bearer(OA)
+    sign_in(page, server, OA)
+    page.goto(f"{server}/console/orgs/iisc/instructors")
+    row = page.locator("tr[data-member='x@gmail.com']")
+    assert "Outside your domains" not in row.inner_text()           # no domains set yet
+    confirm(page, "Decline")
+    flashed(page, "request declined")
+    assert page.locator("tr[data-member='x@gmail.com']").count() == 0
+    # Declined people may ask again.
+    assert client.post("/v2/orgs/iisc/join", headers=bearer("x@gmail.com")).json()["status"] == "pending"
+    assert client.get("/v2/orgs/iisc/members", headers=as_oa).status_code == 200
+
+
+def test_add_promote_remove(page, server, world):
+    sign_in(page, server, OA)
+    page.goto(f"{server}/console/orgs/iisc/instructors")
+    page.get_by_label("E-mail").fill("ta@iisc.ac.in")
+    page.click("main form button:text-is('Add')")
+    flashed(page, "ta@iisc.ac.in added as instructor.")
+    row = page.locator(f"tr[data-member='{PROF}']")
+    row.locator("button:text-is('Make administrator')").click()
+    row.locator(".confirm button:text-is('Yes')").click()
+    flashed(page, f"{PROF} is now an administrator.")
+    assert "Administrator" in page.locator(f"tr[data-member='{PROF}']").inner_text()
+    row = page.locator("tr[data-member='ta@iisc.ac.in']")
+    row.locator("button:text-is('Remove')").click()
+    row.locator(".confirm button:text-is('Yes')").click()
+    flashed(page, "ta@iisc.ac.in removed.")
+    assert page.locator("tr[data-member='ta@iisc.ac.in']").count() == 0
+    # The admin's own row cannot be changed.
+    assert page.locator(f"tr[data-member='{OA}'] button").count() == 0
+    assert page.errors == []
+
+
+def test_courses_and_usage(page, server, world, client, store):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from v2 import usage
+    event = {"course_handle": world["ch"], "purpose": "tutor", "total_tokens": 900}
+    with ThreadPoolExecutor(1) as pool:        # Playwright's loop owns this thread
+        pool.submit(asyncio.run, store.record_usage(event, "iisc", usage.day_key(), usage.month_key())).result()
+    client.patch("/v2/platform/orgs/iisc", json={"quota": {"monthly_tokens": 1000}}, headers=bearer(ADMIN))
+    sign_in(page, server, OA)
+    page.goto(f"{server}/console/orgs/iisc/courses")
+    page.wait_for_selector("main table")
+    assert "Perception" in page.inner_text("main table") and "Prof" in page.inner_text("main table")
+    page.click("main .tabs a:text-is('Usage')")
+    page.wait_for_selector("main .meter")
+    assert "900 tokens" in page.inner_text("main .box") and "1,000" in page.inner_text("main .box")
+    assert page.locator(".meter .fill.warn").evaluate("e => e.style.width") == "90%"
+    assert "Perception" in page.inner_text("main table >> nth=0")
+    assert "Tutor" in page.inner_text("main table >> nth=1")
+    assert page.errors == []
+
+
+def test_policies_save_and_limit_check(page, server, world, client):
+    sign_in(page, server, OA)
+    page.goto(f"{server}/console/orgs/iisc/policies")
+    page.get_by_label("Who can join a new course").select_option("open")
+    page.get_by_label("Turn the tutor on in new courses").uncheck()
+    page.get_by_label("Institution e-mail domains").fill("iisc.ac.in")
+    page.locator("fieldset", has_text="Video").get_by_label("Largest file (MB)").fill("50")
+    page.click("main button:text-is('Save policies')")
+    flashed(page, "Policies saved.")
+    org = client.get("/v2/orgs/iisc", headers=bearer(OA)).json()
+    assert org["policies"]["course_defaults"] == {"enrollment_mode": "open", "isactive_tutor": False}
+    assert org["media_limits"]["video"]["max_mb"] == 50
+    assert page.locator("fieldset", has_text="Video").get_by_label("Largest file (MB)").input_value() == "50"
+    # New courses follow the defaults.
+    r = client.post("/v2/orgs/iisc/courses", headers=bearer(PROF),
+                    json={"term_id": "2027-Jan", "course_id": "CP261", "course_name": "More"})
+    assert r.json()["enrollment_mode"] == "open" and r.json()["isactive_tutor"] is False
+    # Above the platform's limit: refused with the reason.
+    page.locator("fieldset", has_text="Video").get_by_label("Largest file (MB)").fill("100000")
+    page.evaluate("document.querySelectorAll('main input[type=number]').forEach(i => i.removeAttribute('max'))")
+    page.click("main button:text-is('Save policies')")
+    page.wait_for_selector("main .status:has-text('only be lower')")
+    page.errors.clear()                                  # the deliberate 422
+
+
+def test_institution_page_access(page, server, world, client):
+    sign_in(page, server, PROF)
+    page.goto(f"{server}/console/orgs/iisc")
+    page.wait_for_selector("main h1")
+    assert "You are an instructor here" in page.inner_text("main")
+    assert page.locator("main .tabs").count() == 0
+    sign_in(page, server, STUDENT)
+    for path in ("/console/orgs/iisc", "/console/orgs/iisc/policies", "/console/orgs/nope/join"):
+        page.goto(server + path)
+        page.wait_for_selector("main h1")
+        assert page.inner_text("main h1") == "Page not found", path
+    page.goto(f"{server}/console/orgs/iisc/join")          # students may still see the join page
+    page.wait_for_selector("main h1:text-is('Join IISc')")
+    assert page.errors == [] or all("404" in e for e in page.errors)

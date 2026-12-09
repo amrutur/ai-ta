@@ -4,7 +4,8 @@ Effective limits for a course, later winning:
 
 1. ``media_limits`` in platform-config.yaml (and the operator file);
 2. Firestore ``platform/config.media_limits`` (runtime override);
-3. ``courses/{ch}.media_limits``, set only by a platform admin.
+3. the course's org policy, ``orgs/{org}.policies.media_limits`` (may only lower them);
+4. ``courses/{ch}.media_limits``, set only by a platform admin.
 
 Checks done here need only the first bytes of a file (``blobs.sniff_bytes``):
 the type's magic bytes, and for LiDAR the point count from the header.
@@ -30,9 +31,11 @@ class MediaError(Exception):
         self.status = status
 
 
-def effective_limits(platform_doc: dict | None, course: dict | None) -> MediaLimits:
+def effective_limits(platform_doc: dict | None, course: dict | None, org: dict | None = None) -> MediaLimits:
+    """Platform defaults, then the platform override, the org's policy, the course's override."""
     data = cfg().media_limits.model_dump()
-    for layer in ((platform_doc or {}).get("media_limits"), (course or {}).get("media_limits")):
+    org_layer = ((org or {}).get("policies") or {}).get("media_limits")
+    for layer in ((platform_doc or {}).get("media_limits"), org_layer, (course or {}).get("media_limits")):
         if isinstance(layer, dict):
             data = deep_merge(data, layer)
     return MediaLimits.model_validate(data)

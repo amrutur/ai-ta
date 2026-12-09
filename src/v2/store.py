@@ -144,6 +144,10 @@ class Store:
     async def list_user_org_index(self, email: str) -> dict[str, dict]:
         return {s.id: s.to_dict() async for s in self._user(email).collection("orgs").stream()}
 
+    async def list_org_courses(self, org_id: str) -> list[dict]:
+        q = self._where(self.db.collection("courses"), "org_id", "==", org_id)
+        return [s.to_dict() async for s in q.stream()]
+
     async def list_org_members(self, org_id: str) -> list[dict]:
         return [s.to_dict() async for s in self._org(org_id).collection("members").stream()]
 

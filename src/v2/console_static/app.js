@@ -1,6 +1,7 @@
 // The AI-TA console: one page per path under /console, rendered from the /v2 API.
 import { api } from './api.js';
 import { badge, h, link } from './dom.js';
+import { joinOrgPage, newOrgPage, orgPage } from './org.js';
 import { platformPage } from './platform.js';
 
 const main = document.getElementById('main');
@@ -12,7 +13,9 @@ const ROLE_LABEL = { instructor: 'Instructor', ta: 'Teaching assistant', student
 const routes = [
   [/^\/console\/?$/, home],
   [/^\/console\/platform(?:\/([a-z]+))?\/?$/, (tab) => platformPage(ctx, tab || undefined)],
-  [/^\/console\/orgs\/([^/]+)\/?$/, orgPage],
+  [/^\/console\/orgs\/new\/?$/, () => newOrgPage(ctx)],
+  [/^\/console\/orgs\/([^/]+)\/join\/?$/, (o) => joinOrgPage(ctx, o)],
+  [/^\/console\/orgs\/([^/]+)(?:\/([a-z]+))?\/?$/, (o, tab) => orgPage(ctx, o, tab)],
   [/^\/console\/courses\/([^/]+)\/?$/, coursePage],
 ];
 
@@ -24,10 +27,14 @@ const ctx = {
   get me() { return me; },
   setCrumbs,
   navigate,
-  /** Re-render the current page (fresh data), then show `message`. */
-  refresh(message) {
+  /** Re-render the current page, or go to `href`, with fresh data; then show `message`. */
+  refresh(message, href) {
     flash = message || null;
     me = null;
+    if (href) {
+      history.pushState(null, '', href);
+      return render().then(() => { window.scrollTo(0, 0); main.focus(); });
+    }
     return render();
   },
 };
@@ -155,18 +162,10 @@ function home() {
       notice(
         h('p', {}, h('strong', {}, 'Students: '), 'open the join link your instructor gave you. You can join once you are signed in.'),
         h('p', {}, h('strong', {}, 'Instructors: '), "ask your institution's AI-TA administrator to add you."),
-        h('p', {}, h('strong', {}, 'Institutions: '), 'to use AI-TA, contact the people who run this AI-TA service.')),
+        h('p', {}, h('strong', {}, 'Institutions: '), link('/console/orgs/new', 'register your institution'), ' to use AI-TA.')),
     );
   }
   return out;
-}
-
-function orgPage(orgId) {
-  const org = me.orgs.find((o) => o.org_id === orgId);
-  setCrumbs([[org ? org.name : orgId, null]]);
-  if (!org && !me.platform_admin) return notFound();
-  return [h('h1', {}, org ? org.name : orgId),
-    comingSoon('Instructors, courses, usage and institution policies')];
 }
 
 function coursePage(ch) {

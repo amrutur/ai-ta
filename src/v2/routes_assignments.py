@@ -23,7 +23,7 @@ from aita_format import items as fmt_items
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from platform_config import get as cfg
-from v2 import bridge, processor
+from v2 import bridge, org_policy, processor
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.blobstore import BlobStorage, get_blob_storage
 from v2.device_auth import public_base
@@ -98,6 +98,8 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
                             principal: Principal = Depends(current_principal),
                             store: Store = Depends(get_store),
                             storage: BlobStorage = Depends(get_blob_storage)):
+    if body.allow_agents:
+        await org_policy.check_agents_allowed(store, course_handle)
     nb = trim_notebook(body.notebook, max_image_bytes=0)  # images are not stored in the rubric
     try:
         assignment = read_assignment(nb, format=body.format)
@@ -223,6 +225,8 @@ async def update_assignment(course_handle: str, assignment_id: str, body: Assign
     fields = body.model_dump(exclude_none=True)
     if not fields:
         raise HTTPException(400, "Nothing to update.")
+    if fields.get("allow_agents"):
+        await org_policy.check_agents_allowed(store, course_handle)
     fields["updated_at"] = utcnow()
     await store.update_assignment(course_handle, assignment_id, fields)
     if "status" in fields:

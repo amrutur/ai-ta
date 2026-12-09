@@ -60,7 +60,8 @@ async def _course(store: Store, ch: str) -> dict:
 
 
 async def limits_for(store: Store, course: dict):
-    return effective_limits(await store.get_platform_config_cached(), course)
+    org = await store.get_org_cached(course["org_id"]) if course.get("org_id") else None
+    return effective_limits(await store.get_platform_config_cached(), course, org)
 
 
 def _storage_left(course: dict, limits) -> int:
@@ -229,7 +230,7 @@ async def set_media_limits(course_handle: str, body: MediaLimitsSet,
     course = await _course(store, course_handle)
     media_limits = body.media_limits
     try:
-        limits = effective_limits(await store.get_platform_config_cached(), {"media_limits": media_limits})
+        limits = await limits_for(store, {**course, "media_limits": media_limits})
     except ValueError as e:
         raise HTTPException(422, f"Invalid media limits: {e}") from None
     await store.update_course(course_handle, {"media_limits": media_limits})

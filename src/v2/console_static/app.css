@@ -133,7 +133,7 @@ button { white-space: nowrap; }
 
 .field { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
 .field label { font-weight: 600; font-size: .9rem; }
-.field .hint { color: var(--muted); font-size: .82rem; }
+.field .hint, .stack-form > .hint { color: var(--muted); font-size: .82rem; }
 input, select, textarea {
   font: inherit; padding: .4rem .55rem; border: 1px solid var(--border); border-radius: 6px;
   background: var(--bg); color: var(--text); max-width: 100%;
@@ -159,3 +159,11 @@ dl.kv dd { margin: 0; min-width: 0; }
   dl.kv { grid-template-columns: 1fr; }
   dl.kv dd { margin-bottom: .4rem; }
 }
+
+/* Institution pages (phase 8, step 3). */
+.box { border: 1px solid var(--border); border-radius: 8px; padding: .6rem 1rem; margin: 0 0 1rem; background: var(--panel); }
+code.copyable { word-break: break-all; padding: .3rem .5rem; border: 1px solid var(--border); border-radius: 6px; align-self: center; }
+.meter { height: .6rem; border-radius: 4px; background: var(--border); overflow: hidden; margin: .4rem 0; max-width: 28rem; }
+.meter .fill { height: 100%; background: var(--ok); }
+.meter .fill.warn { background: var(--warn-border); }
+.meter .fill.bad { background: var(--error-border); }

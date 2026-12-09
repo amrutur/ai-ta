@@ -56,7 +56,7 @@ The developer has no runtime privileges: deployment and data belong to the deplo
 
 | Action | Status | How |
 |---|---|---|
-| An institution asks to join | API only (8, step 1) | Anyone signed in: `POST /v2/orgs {org_id, name}`; the org starts *pending* and the requester becomes its org admin |
+| An institution asks to join | Done | Console: *Register your institution* (`/console/orgs/new`), linked from the home page. The org starts *pending* and the requester becomes its org admin |
 | Approve, suspend, set plan and quota | Done | Console: *Platform → Institutions*; requests waiting for approval are listed first |
 | Billing | Planned (9) | Stripe, metered from the usage ledger |
 
@@ -75,11 +75,13 @@ The developer has no runtime privileges: deployment and data belong to the deplo
 
 | Action | Status | How |
 |---|---|---|
-| Approve or remove instructors of the institution | API only (8, step 3) | The instructor calls `POST /v2/orgs/{org}/join`; the org admin approves with `PUT /v2/orgs/{org}/members/{email} {role, status}` |
-| Make another person an org admin | API only (8, step 3) | `PUT /v2/orgs/{org}/members/{email} {role: org_admin}` |
-| See the institution's usage and quota | API only (8, step 3) | `GET /v2/orgs/{org}/usage` |
-| See the institution's courses | Planned (8, step 3) | |
-| Set institution policies: allowed models, default course settings, default media limits, students' own agents, the institution's e-mail domains | Planned (8, step 3) | Stored on the org; courses inherit them, and an instructor can only narrow them |
+| Invite instructors | Done | Console: *Institution → Instructors* shows a join link (`/console/orgs/{org}/join`). Instructors open it, sign in and ask to join; someone declined earlier may ask again |
+| Approve, decline or remove instructors; add one directly | Done | Console: *Institution → Instructors*. People outside the institution's e-mail domains are marked |
+| Make another person an org admin, or back to instructor | Done | Same page. Nobody can change their own role |
+| See the institution's courses | Done | Console: *Institution → Courses* (instructor, enrolment mode, tutor on or off) |
+| See the institution's usage and quota | Done | Console: *Institution → Usage*, by month, by course and by use, against the monthly quota |
+| Set institution policies: default course settings, media limits, students' own agents, the institution's e-mail domains | Done | Console: *Institution → Policies*, stored on the org (`policies`). New courses take the defaults; instructors can change them per course. Media limits can only be lower than the platform's, and courses get the lower of the two. If students' own agents are off, no assignment can allow them |
+| Restrict the models an institution's courses may use | Planned | Needs per-institution model chains; until then every course uses the platform's chains |
 
 Courses are created by approved instructors, or by the first launch from the LMS. The org admin controls who may create them.
 
