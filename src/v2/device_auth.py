@@ -61,6 +61,23 @@ def _new_user_code() -> str:
     return f"{s[:4]}-{s[4:]}"
 
 
+async def issue_connect_key(store: Store, email: str, name: str, client: str) -> str:
+    """A *connect key*: an already-approved device code for a person who is
+    signed in elsewhere (an LMS launch, the console). A notebook client redeems
+    it once at ``POST /v2/auth/token``, within the device-code lifetime."""
+    code = secrets.token_urlsafe(32)
+    now = utcnow()
+    for _ in range(5):
+        user_code = _new_user_code()
+        if not await store.user_code_exists(user_code):
+            break
+    await store.create_device_code(_hash(code), user_code, {
+        "status": "approved", "client": client, "email": email, "name": name, "created_at": now,
+        "approved_at": now, "expires_at": now + device_code_ttl(),
+        "interval": poll_interval(), "last_poll": None})
+    return code
+
+
 def _oauth_error(error: str, description: str, status: int = 400, **extra) -> JSONResponse:
     return JSONResponse({"error": error, "error_description": description, **extra}, status_code=status)
 

@@ -282,18 +282,7 @@ def _assignment_id(custom: dict) -> str:
 
 
 async def _connect_key(store: Store, email: str, name: str) -> str:
-    """An approved device code: the notebook client redeems it at /v2/auth/token."""
-    code = secrets.token_urlsafe(32)
-    now = utcnow()
-    for _ in range(5):
-        user_code = device_auth._new_user_code()
-        if not await store.user_code_exists(user_code):
-            break
-    await store.create_device_code(device_auth._hash(code), user_code, {
-        "status": "approved", "client": "lti-launch", "email": email, "name": name, "created_at": now,
-        "approved_at": now, "expires_at": now + device_auth.device_code_ttl(),
-        "interval": device_auth.poll_interval(), "last_poll": None})
-    return code
+    return await device_auth.issue_connect_key(store, email, name, "lti-launch")
 
 
 # ---------------------------------------------------------------------------

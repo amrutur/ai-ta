@@ -103,13 +103,14 @@ def _post_token(http: httpx.Client, server: str, device_code: str) -> httpx.Resp
 
 
 def redeem_connect_key(server: str, key: str, http: httpx.Client | None = None) -> Token:
-    """Exchange the one-time connect key from an LMS launch for a token."""
+    """Exchange a one-time connect key (from the console or an LMS launch) for a token."""
     http = http or httpx.Client(timeout=30)
     r = _post_token(http, server, key.strip())
     body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
     if r.status_code != 200 or "access_token" not in body:
         raise AitaError(r.status_code, body.get("error_description") or "The connect key was not accepted. "
-                        "Open the activity in your LMS again for a new key.")
+                        "Get a new key from the assignment page in the AI-TA console, "
+                        "or open the activity in your LMS again.")
     tok = _token_from(body)
     save_token(server, tok)
     return tok

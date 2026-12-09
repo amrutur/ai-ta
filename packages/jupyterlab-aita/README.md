@@ -12,7 +12,7 @@ That installs the panel (a prebuilt labextension) and its Jupyter server extensi
 
 Open a notebook downloaded from AI-TA. The panel reads the server, course and assignment from the notebook.
 
-- **Sign in** once: press *Sign in* and approve the link, or paste the *connect key* your LMS showed. The sign-in is shared with `aita.panel()` in the same account (`~/.config/aita/credentials.json`) and lasts about 12 hours.
+- **Sign in** once: press *Sign in* and approve the link, or paste a *connect key* (from the course's assignment page in the AI-TA console, or the page your LMS showed). The sign-in is shared with `aita.panel()` in the same account (`~/.config/aita/credentials.json`) and lasts about 12 hours.
 - **Ask.** The panel switches to the question of the cell you are in; pick another question, or *General*, from the list at any time. Each message sends the notebook as it is on screen, unsaved edits included.
 - **Submit** sends the notebook for grading. Your grade and feedback appear under it once the instructor releases them (*refresh* checks again).
 

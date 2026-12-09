@@ -4,6 +4,7 @@ import { badge, h, link } from './dom.js';
 import { assignmentPage, coursePage, joinCoursePage, newCoursePage, submissionPage, threadPage } from './course.js';
 import { joinOrgPage, newOrgPage, orgPage } from './org.js';
 import { platformPage } from './platform.js';
+import { joinForm } from './student.js';
 
 const main = document.getElementById('main');
 
@@ -27,6 +28,7 @@ const routes = [
 
 let me = null;            // /v2/me, refreshed on every full page load and after changes
 let flash = null;         // a message to show once, after the next render
+let landed = false;       // the first page of this visit has rendered
 
 // What page modules get: the signed-in person, breadcrumbs, and ways to move on.
 const ctx = {
@@ -67,6 +69,7 @@ async function render() {
     if (flash) out.unshift(h('div', { class: 'flash', role: 'status' }, flash));
     flash = null;
     main.replaceChildren(...out);
+    landed = true;
     if (keepScroll) window.scrollTo(0, y);
   } catch (err) {
     flash = null;
@@ -131,6 +134,13 @@ function notFound() {
 // ---------------------------------------------------------------- views
 
 function home() {
+  const only = me.courses.length === 1 && me.courses[0];
+  if (!landed && only && only.role === 'student' && only.status === 'active' && !me.platform_admin && !me.orgs.length) {
+    // A student with one course starts on that course's page.
+    const href = `/console/courses/${encodeURIComponent(only.course_handle)}`;
+    history.replaceState(null, '', href);
+    return coursePage(ctx, only.course_handle);
+  }
   setCrumbs([]);
   const out = [h('h1', {}, me.name ? `Welcome, ${me.name.split(' ')[0]}` : 'Welcome')];
 
@@ -163,12 +173,13 @@ function home() {
     ].filter(Boolean)));
   }
   if (taking.length) out.push(section('Your courses', taking.map(courseCard)));
+  if (taking.length || !me.courses.length) out.push(h('h2', {}, 'Join a course'), joinForm(ctx));
 
   if (!me.platform_admin && !me.orgs.length && !me.courses.length) {
     out.push(
       notice(h('p', {}, h('strong', {}, "You aren't in any course yet."))),
       notice(
-        h('p', {}, h('strong', {}, 'Students: '), 'open the join link your instructor gave you. You can join once you are signed in.'),
+        h('p', {}, h('strong', {}, 'Students: '), 'open the join link your instructor gave you, or paste it below.'),
         h('p', {}, h('strong', {}, 'Instructors: '), "ask your institution's AI-TA administrator to add you."),
         h('p', {}, h('strong', {}, 'Institutions: '), link('/console/orgs/new', 'register your institution'), ' to use AI-TA.')),
     );

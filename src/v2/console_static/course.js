@@ -1,10 +1,12 @@
 // Course pages (console step 4): create a course, the student join page, the
 // course page (overview for everyone; assignments, members and settings for
 // staff), an assignment's submissions, conversations and questions, one
-// submission and one conversation.
+// submission and one conversation. Students' own assignment pages are in
+// student.js (step 5).
 import { api, ApiError, apiStream } from './api.js';
 import { badge, h, link } from './dom.js';
 import { markdown } from './markdown.js';
+import { myAssignments, studentAssignment } from './student.js';
 import { actionButton, field, fmt, statusLine, table, tabs } from './ui.js';
 
 const enc = encodeURIComponent;
@@ -168,6 +170,7 @@ async function overviewView(ctx, c, role) {
       h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, l.label)))));
   }
 
+  if (role === 'student') out.push(h('h2', {}, 'Assignments'), await myAssignments(ch));
   out.push(h('h2', {}, 'Announcements'), status);
   if (instructor) {
     const text = field('New announcement', { tag: 'textarea', rows: 3, maxlength: 5000 }, 'Markdown works here.');
@@ -188,14 +191,6 @@ async function overviewView(ctx, c, role) {
       }, { kind: 'danger', confirm: 'Delete this announcement?', status }))))
     : h('p', { class: 'muted' }, 'No announcements yet.'));
 
-  if (role === 'student') {
-    const { assignments } = await api(`${apiCourse(ch)}/assignments`);
-    out.push(h('h2', {}, 'Assignments'), table([
-      { label: 'Assignment', cell: (a) => a.title || a.assignment_id },
-      { label: 'Questions', cell: (a) => a.num_questions, cls: 'num' },
-      { label: 'Points', cell: (a) => fmt.int(a.total_points), cls: 'num' },
-    ], assignments, { empty: 'No assignments yet.' }));
-  }
   return out;
 }
 
@@ -452,11 +447,22 @@ async function settingsView(ctx, c) {
 
 // ------------------------------------------------------------------ one assignment
 
+/** A student page that is null (not found) when the assignment is hidden from them. */
+async function studentPage(render) {
+  try {
+    return await render();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
 const A_TABS = [['submissions', 'Submissions'], ['conversations', 'Conversations'], ['questions', 'Questions']];
 
 export async function assignmentPage(ctx, ch, aid, tab) {
   const c = await loadCourse(ctx, ch);
-  if (!c || c.pending || !isStaff(c.your_role)) return null;
+  if (!c || c.pending) return null;
+  if (!isStaff(c.your_role)) return tab ? null : studentPage(() => studentAssignment(ctx, c, aid));
   let a;
   try {
     a = await api(`${apiCourse(ch)}/assignments/${enc(aid)}`);
@@ -615,7 +621,8 @@ export async function submissionPage(ctx, ch, aid, student) {
 
 export async function threadPage(ctx, ch, tid) {
   const c = await loadCourse(ctx, ch);
-  if (!c || c.pending || !isStaff(c.your_role)) return null;
+  if (!c || c.pending) return null;
+  const staff = isStaff(c.your_role);
   let t;
   try {
     t = await api(`/threads/${enc(tid)}`);
@@ -625,12 +632,14 @@ export async function threadPage(ctx, ch, tid) {
   }
   if (t.course_handle !== ch) return null;
   const aPath = `${coursePath(ch)}/assignments/${enc(t.assignment_id)}`;
-  ctx.setCrumbs([[c.course_name, coursePath(ch)], [t.assignment_id, `${aPath}/conversations`], [t.student, null]]);
+  const topic = t.question_id ? `Question ${t.question_id}` : 'General';
+  ctx.setCrumbs([[c.course_name, coursePath(ch)], [t.assignment_id, staff ? `${aPath}/conversations` : aPath],
+    [staff ? t.student : topic, null]]);
   return [
-    h('h1', {}, t.student),
+    h('h1', {}, staff ? t.student : `${topic}: your conversation with the tutor`),
     h('p', { class: 'muted' }, `${t.assignment_id} · ${t.question_id ? `question ${t.question_id}` : 'general'} · ${t.turn_count} messages`),
     t.turns.length ? h('div', { class: 'thread' }, t.turns.map((turn) => h('div', { class: `turn ${turn.role}` },
-      h('div', { class: 'muted small' }, turn.role === 'student' ? 'Student' : 'Tutor', ' · ', when(turn.created_at),
+      h('div', { class: 'muted small' }, turn.role === 'student' ? (staff ? 'Student' : 'You') : 'Tutor', ' · ', when(turn.created_at),
         turn.model ? ` · ${turn.model}` : ''),
       turn.role === 'student' ? h('p', { class: 'pre-wrap' }, turn.text) : prose(turn.text),
       (turn.attachments || []).length > 0 && h('div', { class: 'muted small' }, `Attached: ${turn.attachments.map((x) => x.name || x.kind).join(', ')}`),

@@ -118,7 +118,7 @@ def test_newcomer_sees_how_to_get_started(page, server):
 def test_home_shows_a_section_per_role(page, server, world):
     sign_in(page, server, STUDENT, "Stu Dent")
     headings = page.locator("main h2").all_inner_texts()
-    assert headings == ["Your courses"]
+    assert headings == ["Your courses", "Join a course"]
     cards = page.locator(".card").all_inner_texts()
     assert any("Perception" in c for c in cards)
     assert any("Waiting for the instructor" in c for c in cards)       # the pending one
@@ -667,4 +667,111 @@ def test_course_pages_fit_a_phone(page, server, world):
     for tail in ("", "/members", "/settings", "/assignments"):
         page.goto(course_url(server, world, tail))
         page.wait_for_selector("main .tabs")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tail
+
+
+# --------------------------------------------------------------- step 5: student pages
+
+def released_grade(client, ch):
+    """hw1 published, the student's submission graded and released."""
+    from tests.v2.test_threads import notebook
+    upload(client, ch)
+    base = f"/v2/courses/{ch}/assignments/hw1"
+    r = client.post(f"{base}/submissions", headers=bearer(STUDENT),
+                    json={"notebook": notebook(dof_answer="Six.", jac_answer=""), "client": "colab"})
+    assert r.status_code == 201, r.text
+    assert client.post(f"{base}/grade", headers=bearer(PROF), json={}).status_code == 200
+    assert client.post(f"{base}/grades/release", headers=bearer(PROF), json={"release": True}).status_code == 200
+
+
+def test_student_sees_assignments_grade_and_feedback(page, server, world, client, llm):
+    released_grade(client, world["ch"])
+    upload(client, world["ch"], aid="draft1", publish=False)
+    base = f"/v2/courses/{world['ch']}/assignments/hw1"
+    tid = client.post(f"{base}/threads", headers=bearer(STUDENT), json={"question_id": "dof"}).json()["thread_id"]
+    client.post(f"/v2/threads/{tid}/messages", headers=bearer(STUDENT), json={"message": "Is it six?", "client": "colab"})
+
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world))
+    row = page.locator("tr[data-assignment=hw1]")
+    assert "1.5 / 5" in row.inner_text() and "Open" in row.inner_text()
+    assert page.locator("tr[data-assignment=draft1]").count() == 0          # drafts are hidden
+    row.locator("a").click()
+    page.wait_for_selector("main h1:has-text('Rigid bodies')")
+    assert "Grade: 1.5 / 5." in page.inner_text("main [data-work]")
+    jac = page.inner_text("main section[data-question=jac]")
+    assert "0 / 3" in jac and "No answer submitted." in jac
+    assert "Solution" not in page.inner_text("main") and "rubric" not in page.inner_text("main").lower()
+
+    # The notebook download is the stamped student notebook.
+    href = page.locator("main a:text-is('Download the notebook')").get_attribute("href")
+    nb = page.request.get(f"{server}{href}").json()
+    assert nb["metadata"]["aita"]["assignment_id"] == "hw1"
+    assert page.locator("main a[href='https://colab.research.google.com/']").count() == 1
+
+    # Their own conversation, without staff notes.
+    page.click("main a:text-is('dof')")
+    page.wait_for_selector("main .turn.tutor")
+    assert page.inner_text("main h1") == "Question dof: your conversation with the tutor"
+    assert "You" in page.inner_text("main .turn.student") and page.locator("main details").count() == 0
+
+    # A draft, and someone else's page, are not there.
+    page.goto(course_url(server, world, "/assignments/draft1"))
+    page.wait_for_selector("main h1:text-is('Page not found')")
+    page.goto(course_url(server, world, "/assignments/hw1/submissions"))
+    page.wait_for_selector("main h1:text-is('Page not found')")
+    page.errors.clear()                                   # the deliberate 404s
+
+
+def test_connect_key_signs_in_a_notebook(page, server, world, client):
+    upload(client, world["ch"])
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world, "/assignments/hw1"))
+    page.click("main button:text-is('Get a connect key')")
+    key = page.locator("main code[data-key]").inner_text()
+    assert "works once" in page.inner_text("main .connect-key")
+    tok = client.post("/v2/auth/token", data={"device_code": key})
+    assert tok.status_code == 200 and tok.json()["email"] == STUDENT
+    assert page.errors == []
+
+
+def test_closed_assignment_keeps_the_grade(page, server, world, client, llm):
+    released_grade(client, world["ch"])
+    client.patch(f"/v2/courses/{world['ch']}/assignments/hw1", headers=bearer(PROF), json={"status": "closed"})
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world, "/assignments/hw1"))
+    page.wait_for_selector("main [data-work]")
+    assert "Closed" in page.inner_text("main h1") and "1.5 / 5" in page.inner_text("main [data-work]")
+    assert page.locator("main button:text-is('Get a connect key')").count() == 0
+    assert "no longer submit" in page.inner_text("main")
+    assert page.errors == []
+
+
+def test_one_course_student_lands_on_it_and_can_join_another(page, server, world, client):
+    client.put(f"/v2/courses/{world['ch']}/members/{NEWBIE}", json={"role": "student", "status": "active"},
+               headers=bearer(PROF))
+    code = client.post(f"/v2/courses/{world['ch2']}/join-link", json={"enabled": True}, headers=bearer(PROF)).json()["code"]
+    page.goto(f"{server}/_test/login?email={NEWBIE}&name=New")
+    page.goto(f"{server}/console")
+    page.wait_for_url(f"**/console/courses/{world['ch']}")
+    page.wait_for_selector("main h1:text-is('Perception')")
+    page.click("header .brand")                           # home itself stays reachable
+    page.wait_for_selector("main h2:text-is('Join a course')")
+    page.get_by_label("Join a course").fill("not a link")
+    page.click("main button:text-is('Continue')")
+    assert "not a join link" in page.inner_text("main .status")
+    page.get_by_label("Join a course").fill(f"{server}/console/join/{code}")
+    page.click("main button:text-is('Continue')")
+    page.wait_for_url(f"**/console/join/{code}")
+    page.wait_for_selector("main button:text-is('Ask to join')")
+    assert page.errors == []
+
+
+def test_student_pages_fit_a_phone(page, server, world, client, llm):
+    released_grade(client, world["ch"])
+    page.set_viewport_size({"width": 375, "height": 740})
+    sign_in(page, server, STUDENT)
+    for tail, ready in (("", "main tr[data-assignment=hw1]"), ("/assignments/hw1", "main [data-work]")):
+        page.goto(course_url(server, world, tail))
+        page.wait_for_selector(ready)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tail

@@ -14,7 +14,7 @@ aita.panel()
 
 The panel shows:
 
-- **Sign in.** Press *Sign in* and approve the link that appears, or paste the *connect key* your LMS showed when you opened the activity. You stay signed in on this machine for about 12 hours.
+- **Sign in.** Press *Sign in* and approve the link that appears, or paste a *connect key*: the AI-TA console shows one on each assignment page, and so does your LMS when you open the activity. You stay signed in on this machine for about 12 hours.
 - **A question selector** and the conversation for that question. Each question has its own conversation; *General* is for the assignment as a whole. The conversations are kept on the server, so they follow you between Colab and JupyterLab.
 - **Ask.** Your message goes to the tutor with your current answers, and the reply appears as it is written.
 - **Submit**, and your grade and feedback once the instructor releases them.

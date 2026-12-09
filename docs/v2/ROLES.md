@@ -150,14 +150,14 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 
 | Action | Status | How |
 |---|---|---|
-| Join a course | Done | From the LMS (automatic), or the course's join link (`/console/join/{code}`), then wait for approval |
-| See the course page: description, links, announcements, assignments | Done | Console: the course's *Overview* |
-| Get the assignment notebook | Done | LMS activity link, or `GET …/assignments/{aid}/notebook`; a console download and "open in Colab" link are planned (8, step 5) |
-| Sign in from the notebook | Done | Sign-in link, or the *connect key* the LMS page shows |
+| Join a course | Done | From the LMS (automatic), or the course's join link (`/console/join/{code}`, or pasted on the console home page), then wait for approval |
+| See the course page: description, links, announcements, assignments with their own status and grade | Done | Console: the course's *Overview*; a student with one course starts there |
+| Get the assignment notebook | Done | Console: the assignment page's *Download the notebook*, with steps for JupyterLab and Colab (Colab can't open a signed-in URL, so the student uploads the file there); LMS activity link; `GET …/assignments/{aid}/notebook` |
+| Sign in from the notebook | Done | Sign-in link, or a *connect key* from the console's assignment page or the LMS page |
 | Ask the tutor, per question, with the notebook as it is | Done | Colab/Jupyter: `import aita; aita.panel()`. JupyterLab: the AI-TA side panel (follows the current question) |
-| Keep one conversation across Colab and JupyterLab | Done | Conversations are stored on the server |
+| Keep one conversation across Colab and JupyterLab | Done | Conversations are stored on the server; the console's assignment page lists them |
 | Submit | Done | *Submit* in either panel |
-| See grade and feedback after release | Done | In the panel and the LMS gradebook; a console page is planned (8, step 5) |
+| See grade and feedback after release | Done | Console: the assignment page (marks and feedback per question; closed assignments stay listed); the panel; the LMS gradebook |
 | Request a regrade | Planned (8b) | In the console and the panels |
 | Use their own AI agent with the tutor's rules | Planned (7c) | MCP server, when the instructor allows it |
 | v1 notebooks with `show_teaching_assist_button` | Done | `aita.compat` keeps them working |

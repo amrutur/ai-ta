@@ -28,12 +28,14 @@ from v2.authz import CourseAccess, Principal, current_principal, get_store, requ
 from v2.blobstore import BlobStorage, get_blob_storage
 from v2.device_auth import public_base
 from v2.routes_blobs import USABLE, blob_path, limits_for
+from v2.routes_submissions import _summary as sub_summary
 from v2.schemas import AssignmentUpdate, AssignmentUpload
 from v2.store import Store, utcnow
 
 router = APIRouter(prefix="/courses/{course_handle}/assignments", tags=["v2 assignments"])
 
 _STAFF = ("ta", "instructor")
+_VISIBLE = ("published", "closed")  # what students see
 
 
 def _summary(doc: dict) -> dict:
@@ -167,11 +169,19 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
 
 @router.get("")
 async def list_assignments(course_handle: str, access: CourseAccess = Depends(require_course_role("student")),
+                           principal: Principal = Depends(current_principal),
                            store: Store = Depends(get_store)):
     docs = await store.list_assignments(course_handle)
-    if access.role not in _STAFF:
-        docs = [d for d in docs if d.get("status") == "published"]
-    return {"assignments": sorted((_summary(d) for d in docs), key=lambda s: s["assignment_id"])}
+    rows = sorted((_summary(d) for d in docs), key=lambda s: s["assignment_id"])
+    if access.role in _STAFF:
+        return {"assignments": rows}
+    # Students see published and closed assignments (closed ones keep their
+    # grades), each with their own submission, if any.
+    rows = [r for r in rows if r["status"] in _VISIBLE]
+    subs = await asyncio.gather(*(store.get_submission(course_handle, r["assignment_id"], principal.email)
+                                  for r in rows))
+    return {"assignments": [{**r, "my_submission": sub_summary(s, staff=False) if s else None}
+                            for r, s in zip(rows, subs, strict=True)]}
 
 
 @router.get("/{assignment_id}")
@@ -179,7 +189,7 @@ async def get_assignment(course_handle: str, assignment_id: str,
                          access: CourseAccess = Depends(require_course_role("student")),
                          store: Store = Depends(get_store)):
     doc = await store.get_assignment(course_handle, assignment_id)
-    if doc is None or (access.role not in _STAFF and doc.get("status") != "published"):
+    if doc is None or (access.role not in _STAFF and doc.get("status") not in _VISIBLE):
         raise HTTPException(404, f"Assignment '{assignment_id}' not found.")
     if access.role in _STAFF:
         return {**_summary(doc), "assignment": doc["assignment"]}
@@ -197,7 +207,7 @@ async def student_notebook(course_handle: str, assignment_id: str, request: Requ
     Images are inline by default; ``inline=false`` keeps the blob references
     (``application/vnd.aita.blob+json``) for clients that fetch and cache blobs."""
     doc = await store.get_assignment(course_handle, assignment_id)
-    if doc is None or (access.role not in _STAFF and doc.get("status") not in ("published", "closed")):
+    if doc is None or (access.role not in _STAFF and doc.get("status") not in _VISIBLE):
         raise HTTPException(404, f"Assignment '{assignment_id}' not found.")
     rel = await store.get_release(course_handle, assignment_id)
     if rel is None:

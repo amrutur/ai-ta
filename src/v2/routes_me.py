@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from v2 import device_auth
 from v2.authz import Principal, current_principal, get_store, resolve_course_access
 from v2.store import Store
 
@@ -36,6 +37,18 @@ async def me(principal: Principal = Depends(current_principal), store: Store = D
     return {"email": principal.email, "name": principal.name,
             "platform_admin": principal.platform_admin, "courses": out,
             "orgs": await _my_orgs(store, principal.email)}
+
+
+@router.post("/me/connect-key")
+async def connect_key(request: Request, principal: Principal = Depends(current_principal),
+                      store: Store = Depends(get_store)):
+    """A one-time connect key for a notebook client, for someone signed in to
+    the console. Only a browser session may ask: a notebook's own token must
+    not be able to mint fresh sign-ins for itself."""
+    if request.headers.get("Authorization", "").startswith("Bearer "):
+        raise HTTPException(403, "Get a connect key from the AI-TA console in your browser.")
+    key = await device_auth.issue_connect_key(store, principal.email, principal.name, "console")
+    return {"key": key, "expires_in": int(device_auth.device_code_ttl().total_seconds())}
 
 
 async def _my_orgs(store: Store, email: str) -> list[dict]:

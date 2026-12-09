@@ -566,7 +566,7 @@ export class TutorPanel extends Widget {
     }
     const go = el('button', { class: 'jp-mod-styled jp-mod-accept' }, 'Sign in');
     go.onclick = () => void this.startSignIn();
-    const key = el('input', { type: 'text', class: 'aita-key', placeholder: 'or paste the connect key from your LMS' });
+    const key = el('input', { type: 'text', class: 'aita-key', placeholder: 'or paste a connect key' });
     key.addEventListener('keydown', e => {
       e.stopPropagation();
       if (e.key === 'Enter') {
