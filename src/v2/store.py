@@ -125,8 +125,18 @@ class Store:
     async def set_org_member(self, org_id: str, email: str, role: str, status: str = "active") -> None:
         if role not in ORG_ROLES:
             raise ValueError(f"org role must be one of {ORG_ROLES}")
+        now = utcnow()
         await self._org(org_id).collection("members").document(norm_email(email)).set(
-            {"email": norm_email(email), "role": role, "status": status, "updated_at": utcnow()}, merge=True)
+            {"email": norm_email(email), "role": role, "status": status, "updated_at": now}, merge=True)
+        # Per-user index, so /v2/me can list a person's orgs without scanning them all.
+        await self._user(email).collection("orgs").document(org_id).set(
+            {"org_id": org_id, "role": role, "status": status, "updated_at": now}, merge=True)
+
+    async def list_user_org_index(self, email: str) -> dict[str, dict]:
+        return {s.id: s.to_dict() async for s in self._user(email).collection("orgs").stream()}
+
+    async def list_org_members(self, org_id: str) -> list[dict]:
+        return [s.to_dict() async for s in self._org(org_id).collection("members").stream()]
 
     # -- courses ---------------------------------------------------------------
 

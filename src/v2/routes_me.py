@@ -34,4 +34,18 @@ async def me(principal: Principal = Depends(current_principal), store: Store = D
         })
     out.sort(key=lambda c: c["course_handle"])
     return {"email": principal.email, "name": principal.name,
-            "platform_admin": principal.platform_admin, "courses": out}
+            "platform_admin": principal.platform_admin, "courses": out,
+            "orgs": await _my_orgs(store, principal.email)}
+
+
+async def _my_orgs(store: Store, email: str) -> list[dict]:
+    """The orgs this person belongs to (from the per-user index), with each org's own status."""
+    index = await store.list_user_org_index(email)
+    orgs = []
+    for org_id, entry in sorted(index.items()):
+        org = await store.get_org_cached(org_id)
+        if org is None or entry.get("status") == "removed":
+            continue
+        orgs.append({"org_id": org_id, "name": org.get("name", org_id), "role": entry.get("role"),
+                     "status": entry.get("status"), "org_status": org.get("status")})
+    return orgs

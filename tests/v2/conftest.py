@@ -9,7 +9,7 @@ from starlette.middleware.sessions import SessionMiddleware
 import config
 from tests.v2 import lti_mock
 from tests.v2.fake_firestore import FakeFirestore, FieldFilter, Increment
-from v2 import authz, blobstore
+from v2 import authz, blobstore, console
 from v2.app import build_router
 from v2.lti import jwks
 from v2.store import Store
@@ -37,6 +37,7 @@ def app(store, blobs):
     app = FastAPI()
     app.add_middleware(SessionMiddleware, secret_key="test-session-secret")
     app.include_router(build_router())
+    app.include_router(console.router)
     app.dependency_overrides[authz.get_store] = lambda: store
     app.dependency_overrides[blobstore.get_blob_storage] = lambda: blobs
 

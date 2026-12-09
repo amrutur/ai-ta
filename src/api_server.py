@@ -199,8 +199,10 @@ if os.environ.get("ENABLE_V2", "0") == "1":
     from v2 import bridge as _v2_bridge
     from v2.app import build_router as _build_v2_router
     _v2_bridge.register_v1_cache(courses)
+    from v2 import console as _v2_console
     app.include_router(_build_v2_router())
-    logging.info("v2 API mounted at /v2")
+    app.include_router(_v2_console.router)
+    logging.info("v2 API mounted at /v2, console at /console")
 
 
 # ==================== Startup Event ====================

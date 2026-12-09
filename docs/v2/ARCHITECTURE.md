@@ -27,6 +27,8 @@ Non-goals for v2.0: running student code server-side (autograding with hidden te
 
 The web console (phase 8) is one site at `/console` for every runtime role. It calls the same `/v2` API with the browser session, so authorization stays in the API. [ROLES.md](ROLES.md) lists each role's actions and their status.
 
+**As built (phase 8, step 1).** `src/v2/console.py` serves one page shell for every `/console/...` path and the files in `src/v2/console_static/`: plain ES modules, with no build step, rendering through a small DOM builder that only ever sets text. A signed-out visitor is sent to Google sign-in (`/login?next=…`) and comes back to the same page. LTI launches set the same session, so they work too. The pages send `X-AITA-Console: 1` on writes, which `authz.check_session_write` requires for any cookie-authenticated `POST`, `PUT`, `PATCH` or `DELETE`, along with a matching `Origin`. The shell has a strict Content-Security-Policy (same-origin scripts, styles and connections only; no framing). Assets revalidate by ETag, because modules import each other by plain URL. `/v2/me` also returns the person's orgs (role, membership status and the org's own status) from a per-user index (`users/{email}/orgs/{org}`) written by `set_org_member`. Org memberships created before this change are added by `scripts/v2_backfill_org_index.py`, run once per database. The home page has one section per role the person holds. Course, institution and platform pages are placeholders until steps 2–5.
+
 Configuration is split three ways by owner:
 
 - **Deployment config** (env vars, Secret Manager): GCP project, OAuth client, signing keys, LTI tool private key. Owned by the operator and changed by redeploying.

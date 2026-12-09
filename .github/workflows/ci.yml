@@ -44,3 +44,28 @@ jobs:
           pip install -e packages/aita-format
           pytest packages/aita-format/tests -v --tb=short
           pytest packages/aita-client/tests -v --tb=short
+
+  # The web console in a real browser (tests/v2/test_console_browser.py);
+  # the job above skips these because it has no Playwright.
+  console-browser:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies and Chromium
+        run: |
+          pip install -r requirements-dev.txt "playwright==1.65.2"
+          playwright install --with-deps chromium
+
+      - name: Run console browser tests
+        run: pytest tests/v2/test_console_browser.py -v --tb=short

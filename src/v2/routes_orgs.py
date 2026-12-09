@@ -100,8 +100,7 @@ async def join_org(org_id: str, principal: Principal = Depends(current_principal
 @router.get("/orgs/{org_id}/members")
 async def list_org_members(org_id: str, _: OrgAccess = Depends(require_org_role("org_admin")),
                            store: Store = Depends(get_store)):
-    coll = store.db.collection("orgs").document(org_id).collection("members")
-    return {"members": [s.to_dict() async for s in coll.stream()]}
+    return {"members": await store.list_org_members(org_id)}
 
 
 @router.put("/orgs/{org_id}/members/{email}")

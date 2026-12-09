@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import jwt
 from fastapi import Depends, HTTPException, Request
@@ -150,8 +151,32 @@ async def current_principal(request: Request, store: Store = Depends(get_store))
         sess_user = request.session.get("user") if "session" in request.scope else None
         if not sess_user or not sess_user.get("email"):
             raise HTTPException(401, "Not signed in.")
+        check_session_write(request)
         ident = {"email": norm_email(sess_user["email"]), "name": sess_user.get("name", "")}
     return Principal(ident["email"], ident["name"], await is_platform_admin(store, ident["email"]))
+
+
+CONSOLE_HEADER = "X-AITA-Console"
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def check_session_write(request: Request) -> None:
+    """Refuse cross-site writes made with the session cookie (ARCHITECTURE §12).
+
+    A browser only sends the custom header from same-origin script (a cross-site
+    page would need CORS, which the API does not grant), and the ``Origin``,
+    when present, must be this service. Bearer-token calls never get here.
+    """
+    if request.method in _SAFE_METHODS:
+        return
+    if request.headers.get(CONSOLE_HEADER) != "1":
+        raise HTTPException(403, "This request must come from the AI-TA console.")
+    origin = request.headers.get("origin")
+    if origin and origin != "null":
+        if urlsplit(origin).netloc.lower() != (request.headers.get("host") or "").lower():
+            raise HTTPException(403, "Cross-site request refused.")
+    elif origin == "null":
+        raise HTTPException(403, "Cross-site request refused.")
 
 
 async def require_platform_admin(principal: Principal = Depends(current_principal)) -> Principal:
