@@ -45,6 +45,29 @@ export async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
+/** A multipart POST (a form with files), answered with JSON. */
+export async function apiForm(path, form) {
+  let res;
+  try {
+    res = await fetch('/v2' + path, {
+      method: 'POST', headers: { Accept: 'application/json', 'X-AITA-Console': '1' }, credentials: 'same-origin', body: form,
+    });
+  } catch {
+    throw new ApiError(0, 'Could not reach AI-TA. Check your connection and try again.');
+  }
+  if (res.status === 401) {
+    signIn();
+    throw new ApiError(401, 'Your session has ended. Signing you in again…');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const detail = data && data.detail;
+    throw new ApiError(res.status, typeof detail === 'string' ? detail
+      : Array.isArray(detail) ? detail.map((d) => d.msg).join('; ') : `Request failed (${res.status}).`, detail);
+  }
+  return data;
+}
+
 /**
  * A POST whose answer is NDJSON (one JSON object per line), such as a grading run.
  * Calls onEvent for each object as it arrives.

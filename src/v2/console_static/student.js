@@ -5,6 +5,7 @@
 import { api } from './api.js';
 import { badge, h, link } from './dom.js';
 import { markdown } from './markdown.js';
+import { studentProject } from './project.js';
 import { kindBadge, lateBadge, lateText, when } from './schedule.js';
 import { actionButton, field, fmt, statusLine, table } from './ui.js';
 
@@ -76,9 +77,12 @@ export async function studentAssignment(ctx, c, aid) {
   const head = (...badges) => [h('h1', {}, row.title || aid, ' ', kindBadge(row), ' ', ...badges)];
   if (!row.is_open) {
     return [head(badge('Not open yet', 'pending')),
-      h('div', { class: 'notice' }, h('p', {}, `This assignment opens on ${when(row.open_at)}. Come back then for the notebook.`))];
+      h('div', { class: 'notice' }, h('p', {}, `This assignment opens on ${when(row.open_at)}.`))];
   }
   const [a, { threads }] = await Promise.all([api(base), api(`${base}/threads`)]);
+  if (a.kind === 'project') {
+    return [head(a.status === 'closed' ? badge('Closed') : badge('Open', 'ok')), await studentProject(ctx, c, row, a, threads)];
+  }
   const mine = row.my_submission;
   const closed = a.status === 'closed';
   const g = mine && mine.grade;

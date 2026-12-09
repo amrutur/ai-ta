@@ -2,8 +2,10 @@
 
 An assignment document may carry:
 
-* ``kind``: ``lab`` (the default, also for older assignments), ``quiz`` or
-  ``practice``. A quiz has the tutor off by default; practice is not graded.
+* ``kind``: ``lab`` (the default, also for older assignments), ``quiz``,
+  ``practice`` or ``project``. A quiz has the tutor off by default; practice
+  is not graded; a project has no notebook and is marked by staff part by
+  part (``v2.project``).
 * ``tutor``: whether AI-TA's tutor answers students on this assignment. When
   absent it follows the kind. The course switch (``isactive_tutor``) still
   turns the tutor off everywhere.
@@ -30,7 +32,7 @@ from fastapi import HTTPException
 
 from v2.store import utcnow
 
-KINDS = ("lab", "quiz", "practice")
+KINDS = ("lab", "quiz", "practice", "project")
 LATE_MODES = ("accept", "refuse", "penalty")
 DEFAULT_LATE = {"mode": "accept", "penalty_percent_per_day": 0.0, "cutoff_days": None}
 DAY_S = 86400
@@ -52,6 +54,10 @@ def tutor_on(doc: dict) -> bool:
 
 def graded(doc: dict) -> bool:
     return kind(doc) != "practice"
+
+
+def is_project(doc: dict) -> bool:
+    return kind(doc) == "project"
 
 
 def late_policy(doc: dict) -> dict:
@@ -93,7 +99,7 @@ def check_open(doc: dict, staff: bool) -> None:
 
 def check_tutor(doc: dict, staff: bool) -> None:
     if not staff and not tutor_on(doc):
-        what = "this quiz" if kind(doc) == "quiz" else "this assignment"
+        what = {"quiz": "this quiz", "project": "this project"}.get(kind(doc), "this assignment")
         raise HTTPException(403, f"The tutor is off for {what}. Work on it on your own.")
 
 

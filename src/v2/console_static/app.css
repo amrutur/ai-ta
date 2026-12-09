@@ -194,3 +194,12 @@ ol.steps pre { background: var(--panel); border: 1px solid var(--border); border
 ol.steps .button { margin-left: .3rem; }
 .connect-key { margin-top: .5rem; }
 .question .feedback { margin-top: .8rem; padding-top: .6rem; border-top: 1px solid var(--border); }
+
+/* Projects (ARCHITECTURE §9.5). */
+.parts-editor { display: flex; flex-direction: column; gap: .8rem; }
+fieldset.part-row { margin: 0; }
+fieldset.part-row > .field:nth-child(3), fieldset.part-row > .actions { grid-column: 1 / -1; }
+ul.plain { list-style: none; padding: 0; margin: .5rem 0 1rem; line-height: 1.7; overflow-wrap: anywhere; }
+.turn[data-live] { max-width: 48rem; margin: .8rem 0; }
+details[data-new-project] > summary { cursor: pointer; font-weight: 600; margin-bottom: .6rem; }
+.box > h2:first-child { margin-top: 0; }

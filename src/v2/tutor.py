@@ -187,9 +187,23 @@ def rag_query(assignment: Assignment, question: Question | None) -> str:
     return " ".join([assignment.title, assignment.preamble[:2000], *(q.prompt[:300] for q in assignment.questions)])
 
 
+PROJECT_NOTE = (
+    "{This is an open-ended project.} The student builds it in their own repository and writes it up; "
+    "the parts below are what it is marked on, not questions with model answers. Help them plan, understand "
+    "methods, read errors and debug, and judge their own results. Don't write their code or their write-up "
+    "for them, and don't predict their marks."
+)
+
+
 def question_block(assignment: Assignment, question: Question | None, rag: str = "") -> str:
     """The stable, per-thread part of the prompt (goes in the system instruction)."""
     sec: list[str] = []
+    if assignment.format == "project":
+        sec.append(PROJECT_NOTE)
+    if question is not None and assignment.format == "project":
+        sec.append(f"{{The student is asking about the part}} ({question.points:g} points) "
+                   + _cut(question.prompt, _t().answer_chars))
+        question = None
     if question is not None:
         if question.context:
             sec.append("{The question's context is} " + _cut(question.context, _t().answer_chars))
@@ -201,7 +215,8 @@ def question_block(assignment: Assignment, question: Question | None, rag: str =
         if question.outputs.text:
             sec.append("{The rubric code output is} " + _cut(question.outputs.text, _t().output_chars))
     else:
-        lines = [f"Question {q.id} ({q.points:g} points): {_cut(q.prompt, 2000)}" for q in assignment.questions]
+        label = "Part" if assignment.format == "project" else "Question"
+        lines = [f"{label} {q.id} ({q.points:g} points): {_cut(q.prompt, 2000)}" for q in assignment.questions]
         overview = (assignment.title + "\n" if assignment.title else "") \
             + (_cut(assignment.preamble, 10_000) + "\n" if assignment.preamble else "") + "\n".join(lines)
         sec.append("{The assignment is} " + overview)
@@ -267,7 +282,8 @@ def build_tutor_request(course: dict, assignment: Assignment, question: Question
     every student on the question (cacheable); *messages* are this student's."""
     system = system_prompt(course) + "\n\n" + question_block(assignment, question, rag)
     msgs = history_messages(turns)
-    msgs.append(current_message(question, snapshot, message, prior, attachments))
+    msgs.append(current_message(None if assignment.format == "project" else question, snapshot, message, prior,
+                                attachments))
     return system, figures_prefix(figures), msgs
 
 

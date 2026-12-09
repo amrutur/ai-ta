@@ -20,11 +20,14 @@ def note(a: dict) -> str:
     parts = []
     kind = a.get("kind") or "lab"
     if a.get("tutor") is False:
-        parts.append(f"{'Quiz' if kind == 'quiz' else 'This assignment'}: the tutor is off.")
+        label = {"quiz": "Quiz", "project": "Project"}.get(kind, "This assignment")
+        parts.append(f"{label}: the tutor is off.")
     elif kind == "quiz":
         parts.append("Quiz.")
     if kind == "practice":
         parts.append("Practice: not graded.")
+    if kind == "project":
+        parts.append("Project: hand in the write-up and repository on the AI-TA web page.")
     due = a.get("my_due_at") or a.get("due_at")
     if due:
         ext = " (your extension)" if a.get("due_at") and due != a.get("due_at") else ""

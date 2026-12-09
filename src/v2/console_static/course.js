@@ -6,7 +6,8 @@
 import { api, ApiError, apiStream } from './api.js';
 import { badge, h, link } from './dom.js';
 import { markdown } from './markdown.js';
-import { fromLocalInput, KIND, KIND_HINT, kindBadge, lateBadge, toLocalInput } from './schedule.js';
+import { composer, projectForm, projectSubmission, projectSubmissions, projectTab } from './project.js';
+import { fromLocalInput, KIND_HINT, kindBadge, lateBadge, NOTEBOOK_KINDS, toLocalInput } from './schedule.js';
 import { myAssignments, studentAssignment } from './student.js';
 import { actionButton, field, fmt, statusLine, table, tabs } from './ui.js';
 
@@ -235,7 +236,7 @@ async function assignmentsView(ctx, c, role) {
     const aid = field('Assignment id', { maxlength: 100, pattern: '[A-Za-z0-9][A-Za-z0-9_.\\-]*', placeholder: 'lab1' },
       'Letters, digits, "_", "-" and ".". Uploading again with the same id replaces the assignment and keeps its submissions.');
     const title = field('Title', { maxlength: 200, placeholder: 'From the notebook' });
-    const kind = field('Kind', { tag: 'select', options: Object.entries(KIND) },
+    const kind = field('Kind', { tag: 'select', options: NOTEBOOK_KINDS },
       'For a new assignment. Lab: tutor on. Quiz: tutor off. Practice: not graded. Dates are set on the assignment page.');
     const agents = h('input', { type: 'checkbox', id: 'upload-agents' });
     const publish = h('input', { type: 'checkbox', id: 'upload-publish' });
@@ -256,12 +257,15 @@ async function assignmentsView(ctx, c, role) {
       h('h2', {}, 'Upload a notebook'),
       h('p', { class: 'muted' }, 'An instructor notebook in nbgrader, otter or AI-TA format, with solutions and rubrics. Students get it without them.'),
       upStatus,
-      h('form', { class: 'stack-form', onsubmit: (e) => e.preventDefault() },
+      h('form', { class: 'stack-form', onsubmit: (e) => e.preventDefault(), 'data-upload': '' },
         h('div', { class: 'field' }, h('label', { for: 'upload-file' }, 'Notebook'), file),
         aid.el, title.el, kind.el,
         h('label', { class: 'check' }, agents, " Allow students' own AI agents (through MCP)"),
         h('label', { class: 'check' }, publish, ' Publish now (otherwise it stays a draft that only staff see)'),
         h('div', { class: 'actions' }, actionButton('Upload', upload, { kind: 'primary', status: upStatus }))),
+      h('h2', {}, 'New project'),
+      h('p', { class: 'muted' }, 'An open-ended project with no notebook: a brief, and the parts you mark it on. Students hand in a PDF write-up and a GitHub repository.'),
+      h('details', { 'data-new-project': '' }, h('summary', {}, 'Create a project'), projectForm(ctx, ch, null)),
     );
   }
   return out;
@@ -474,15 +478,17 @@ export async function assignmentPage(ctx, ch, aid, tab) {
     throw err;
   }
   tab = tab || 'submissions';
-  const aTabs = A_TABS.filter(([k]) => k !== 'settings' || c.your_role === 'instructor');
+  const isProject = a.kind === 'project';
+  const aTabs = A_TABS.map(([k, l]) => (isProject && k === 'questions' ? ['project', 'Project'] : [k, l]))
+    .filter(([k]) => k !== 'settings' || c.your_role === 'instructor');
   const entry = aTabs.find(([k]) => k === tab);
   if (!entry) return null;
   const here = `${coursePath(ch)}/assignments/${enc(aid)}`;
   ctx.setCrumbs([[c.course_name, coursePath(ch)], ['Assignments', `${coursePath(ch)}/assignments`], [a.title || aid, null]]);
-  const view = { submissions: submissionsView, conversations: conversationsView, questions: questionsView, settings: aSettingsView }[tab];
+  const view = { submissions: submissionsView, conversations: conversationsView, questions: questionsView, project: projectTab, settings: aSettingsView }[tab];
   return [
     h('h1', {}, a.title || aid, ' ', badge(...(STATUS[a.status] || [a.status])), ' ', kindBadge(a)),
-    h('p', { class: 'muted' }, `${aid} · ${a.num_questions} questions · ${fmt.int(a.total_points)} points · version ${a.version}`),
+    h('p', { class: 'muted' }, `${aid} · ${plural(a.num_questions, isProject ? 'part' : 'question')} · ${fmt.int(a.total_points)} points · version ${a.version}`),
     h('p', { class: 'muted', 'data-schedule': '' }, scheduleText(a)),
     tabs(aTabs.map(([k, l]) => [l, k === 'submissions' ? here : `${here}/${k}`, k === tab])),
     await view(ctx, c, a),
@@ -500,7 +506,7 @@ async function aSettingsView(ctx, c, a) {
   const ch = c.course_handle;
   const base = `${apiCourse(ch)}/assignments/${enc(a.assignment_id)}`;
   const status = statusLine();
-  const kind = field('Kind', { tag: 'select', options: Object.entries(KIND), value: a.kind }, KIND_HINT[a.kind]);
+  const kind = field('Kind', { tag: 'select', options: a.kind === 'project' ? [['project', 'Project']] : NOTEBOOK_KINDS, value: a.kind, disabled: a.kind === 'project' }, KIND_HINT[a.kind]);
   kind.input.addEventListener('change', () => { kind.el.querySelector('.hint').textContent = KIND_HINT[kind.input.value]; });
   const tutor = field('Tutor', { tag: 'select', value: a.tutor ? 'on' : 'off', options: [['on', 'On: the tutor answers students'], ['off', 'Off: the tutor refuses']] },
     "Changing the kind resets this to the kind's default. Off only stops AI-TA's tutor: a quiz that must be done without any AI needs invigilation.");
@@ -587,6 +593,7 @@ async function submissionsView(ctx, c, a) {
     ctx.refresh(on ? `${n} grades released to students.${lms}` : `${n} grades withdrawn.${lms}`);
   };
 
+  if (a.kind === 'project') return projectSubmissions(ctx, c, a, { submissions, students, names });
   const ungraded = submissions.length - graded.length;
   if (!a.graded) {
     return [h('p', {}, `${submissions.length} of ${plural(students.length, 'student')} submitted. This is practice: it is not graded.`),
@@ -680,6 +687,13 @@ export async function submissionPage(ctx, ch, aid, student) {
   }
   ctx.setCrumbs([[c.course_name, coursePath(ch)], [a.title || aid, `${coursePath(ch)}/assignments/${enc(aid)}`], [student, null]]);
   const g = s.grade;
+  if (a.kind === 'project') {
+    return [h('h1', {}, student),
+      h('p', { class: 'muted' }, `Attempt ${s.attempt} · submitted ${when(s.submitted_at)}`,
+        g ? ` · ${fmt.int(g.total)} / ${fmt.int(g.max)}${g.late_penalty_percent ? ` (${fmt.int(g.raw_total)} before the ${g.late_penalty_percent}% late penalty)` : ''} · ${g.released ? 'released' : 'not released'}` : ' · not marked',
+        s.late ? [' ', lateBadge(s.late)] : null),
+      projectSubmission(ctx, c, a, s)];
+  }
   return [
     h('h1', {}, student),
     h('p', { class: 'muted' }, `Attempt ${s.attempt} · submitted ${when(s.submitted_at)}`,
@@ -725,5 +739,6 @@ export async function threadPage(ctx, ch, tid) {
       (turn.attachments || []).length > 0 && h('div', { class: 'muted small' }, `Attached: ${turn.attachments.map((x) => x.name || x.kind).join(', ')}`),
       turn.assessment && h('details', {}, h('summary', {}, 'Progress note'), h('pre', {}, typeof turn.assessment === 'string' ? turn.assessment : JSON.stringify(turn.assessment, null, 2))))))
       : h('p', { class: 'muted' }, 'No messages yet.'),
+    !staff && composer(ctx, tid),
   ];
 }

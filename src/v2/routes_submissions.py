@@ -46,6 +46,8 @@ async def _assignment(store: Store, ch: str, aid: str, staff: bool) -> dict:
 
 def _summary(sub: dict, staff: bool) -> dict:
     out = {k: sub.get(k) for k in ("student", "attempt", "submitted_at", "status", "answered", "blank", "late")}
+    if sub.get("project"):
+        out["project"] = sub["project"]
     grade = sub.get("grade")
     if grade and (staff or grade.get("released")):
         out["grade"] = grade if staff else {
@@ -69,6 +71,8 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
     doc = await _assignment(store, course_handle, assignment_id, staff)
     if doc.get("status") == "closed" and not staff:
         raise HTTPException(403, "Submissions for this assignment are closed.")
+    if schedule.is_project(doc):
+        raise HTTPException(409, "A project is submitted with a write-up and a repository (project-submissions).")
     schedule.check_open(doc, staff)
     late = None if staff else schedule.lateness(doc, principal.email)
     assignment = Assignment.from_dict(doc["assignment"])
@@ -133,6 +137,12 @@ async def list_submissions(course_handle: str, assignment_id: str,
     out = []
     for s in sorted(subs, key=lambda s: s["student"]):
         row = {k: s.get(k) for k in ("student", "attempt", "submitted_at", "status", "late")}
+        if s.get("project"):
+            repo = s["project"]["repo"]
+            row["repo"] = f"{repo['owner']}/{repo['name']}"
+            r = s.get("review") or {}
+            row["review"] = ("error" if r.get("error") else "current" if r.get("attempt") == s.get("attempt")
+                             else "old") if r else None
         if s.get("grade"):
             row.update(total=s["grade"]["total"], max=s["grade"]["max"], released=s["grade"]["released"])
         out.append(row)
@@ -157,7 +167,7 @@ async def get_submission(course_handle: str, assignment_id: str, student: str,
     sub = await store.get_submission(course_handle, assignment_id, student)
     if sub is None:
         raise HTTPException(404, f"No submission from {student}.")
-    return {**_summary(sub, staff=True), "responses": sub.get("responses")}
+    return {**_summary(sub, staff=True), "responses": sub.get("responses"), "review": sub.get("review")}
 
 
 @router.post("/grade")
@@ -175,6 +185,8 @@ async def grade(course_handle: str, assignment_id: str, body: GradeRun,
     doc = await _assignment(store, course_handle, assignment_id, staff=True)
     if not schedule.graded(doc):
         raise HTTPException(409, "Practice assignments are not graded.")
+    if schedule.is_project(doc):
+        raise HTTPException(409, "Projects are marked by staff, part by part. Draft AI reviews with /reviews.")
     assignment = Assignment.from_dict(doc["assignment"])
     course = await store.get_course(course_handle) or {}
     subs = {s["student"]: s for s in await store.list_submissions(course_handle, assignment_id)}

@@ -582,7 +582,7 @@ def test_upload_publish_grade_release(page, server, world, client, llm):
     from tests.v2.test_threads import notebook
     page.set_input_files("#upload-file", files=[{"name": "lab1.ipynb", "mimeType": "application/json",
                                                   "buffer": _json.dumps(notebook()).encode()}])
-    assert page.get_by_label("Assignment id").input_value() == "lab1"
+    assert page.locator("form[data-upload]").get_by_label("Assignment id").input_value() == "lab1"
     page.click("main button:text-is('Upload')")
     flashed(page, "uploaded (version 1, 2 questions, 5 points")
     row = page.locator("tr[data-assignment=lab1]")
@@ -854,4 +854,109 @@ def test_student_sees_quiz_dates_and_late_work(page, server, world, client, llm)
     sign_in(page, server, PROF)
     page.goto(course_url(server, world, "/assignments/hw1"))
     assert "−20%" in page.locator(f"tr[data-student='{STUDENT}']").inner_text()
+    assert page.errors == []
+
+
+@pytest.fixture
+def gh(app):
+    import httpx
+
+    from tests.v2.test_projects import FakeGitHub
+    from v2 import project
+    fake = FakeGitHub()
+    gh_client = project.GitHub(transport=httpx.MockTransport(fake.handler))
+    app.dependency_overrides[project.get_github] = lambda: gh_client
+    return fake
+
+
+def test_instructor_creates_a_project_reviews_and_marks_it(page, server, world, client, llm, gh):
+    from tests.v2.test_projects import PDF, REVIEW
+    ch = world["ch"]
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/assignments"))
+    page.click("main summary:text-is('Create a project')")
+    form = page.locator("form[data-project-form]")
+    form.get_by_label("Assignment id").fill("final")
+    form.get_by_label("Title").fill("Lane detection")
+    form.get_by_label("Brief").fill("Find the lanes in dashcam video.")
+    assert form.locator("[data-part-row]").count() == 2                       # code and write-up to start with
+    form.locator("button:text-is('Add a part')").click()
+    form.locator("[data-part-row] >> nth=2").get_by_label("Part").fill("Demo video")
+    assert "Total: 110 points" in form.locator("[data-total]").inner_text()
+    form.locator("[data-part-row] >> nth=2").locator("button:text-is('Remove part')").click()
+    form.locator("#project-publish").check()
+    form.locator("button:text-is('Create the project')").click()
+    page.wait_for_selector("main .tabs a.active:text-is('Project')")
+    assert "2 parts · 100 points" in page.inner_text("main")
+    assert page.locator("main section[data-part=writeup]").count() == 1
+
+    r = client.post(f"/v2/courses/{ch}/assignments/final/project-submissions", headers=bearer(STUDENT),
+                    files={"writeup": ("report.pdf", PDF, "application/pdf")},
+                    data={"repo_url": "https://github.com/stu/lanes", "outputs_dir": "results"})
+    assert r.status_code == 201, r.text
+    llm.grade_reply = REVIEW
+    page.click("main .tabs a:text-is('Submissions')")
+    page.click("main button:text-is('Draft AI reviews for 1')")
+    flashed(page, "AI reviews drafted for 1 submission")
+    row = page.locator(f"tr[data-student='{STUDENT}']")
+    assert "Drafted" in row.inner_text() and "stu/lanes" in row.inner_text()
+    row.locator("a:text-is('Mark')").click()
+    page.wait_for_selector("main [data-review]")
+    assert "A solid pipeline." in page.inner_text("main [data-review]") and "For staff only" in page.inner_text("main [data-review]")
+    assert "stu/lanes at aaaaaaa" in page.inner_text("main [data-project-links]")
+    code = page.locator("main section[data-part=code]")
+    assert code.get_by_label("Feedback to the student").input_value() == "main.py runs."    # starts as the AI draft
+    code.get_by_label("Marks (out of 50)").fill("45")
+    page.locator("main section[data-part=writeup]").get_by_label("Marks (out of 50)").fill("40")
+    page.click("main button:text-is('Save marks')")
+    flashed(page, "Marked: 85 / 100")
+    page.go_back()
+    page.wait_for_selector(f"tr[data-student='{STUDENT}']")
+    confirm(page, "Release grades")
+    flashed(page, "1 grades released to students.")
+    mine = client.get(f"/v2/courses/{ch}/assignments/final/submissions/me", headers=bearer(STUDENT)).json()
+    assert mine["grade"]["total"] == 85 and mine["grade"]["questions"]["code"]["feedback"] == "main.py runs."
+    assert page.errors == []
+
+
+def test_student_submits_a_project_and_asks_the_tutor(page, server, world, client, llm, gh):
+    from tests.v2.test_projects import PARTS, PDF
+    ch = world["ch"]
+    r = client.put(f"/v2/courses/{ch}/assignments/final/project", headers=bearer(PROF),
+                   json={"title": "Lane detection", "brief": "Find the **lanes**.", "parts": PARTS, "publish": True})
+    assert r.status_code == 200, r.text
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world))
+    assert "Project" in page.locator("tr[data-assignment=final]").inner_text()
+    page.click("tr[data-assignment=final] a")
+    page.wait_for_selector("main form[data-submit-project]")
+    assert "3 parts · 100 points" in page.inner_text("main")
+    assert "Runs end to end" in page.inner_text("main section[data-part=code]")
+    assert page.locator("main a:text-is('Download the notebook')").count() == 0
+    page.set_input_files("#writeup-file", files=[{"name": "report.pdf", "mimeType": "application/pdf", "buffer": PDF}])
+    form = page.locator("form[data-submit-project]")
+    form.get_by_label("GitHub repository").fill("https://github.com/stu/nope")
+    form.get_by_label("Outputs directory").fill("results")
+    form.locator("button:text-is('Submit')").click()
+    page.wait_for_selector("main .status.error:has-text('can\\'t find stu/nope')")
+    page.errors.clear()             # the browser logs that deliberate 422
+    form.get_by_label("GitHub repository").fill("https://github.com/stu/lanes")
+    form.locator("button:text-is('Submit')").click()
+    flashed(page, "Submitted (attempt 1): commit aaaaaaa of stu/lanes and report.pdf")
+    assert "report.pdf" in page.inner_text("main [data-project-links]")
+    href = page.locator("main [data-project-links] a:text-is('report.pdf')").get_attribute("href")
+    assert client.get(href, headers=bearer(STUDENT)).content == PDF
+    # Submitting again may keep the write-up.
+    page.locator("form[data-submit-project] button:text-is('Submit again')").click()
+    flashed(page, "Submitted (attempt 2)")
+
+    page.locator("form[data-ask]").get_by_label("Ask the tutor about your project").fill("How do I start?")
+    page.click("form[data-ask] button:text-is('Ask')")
+    page.wait_for_selector("main .thread .turn.tutor:has-text('Think about joints.')")
+    assert "How do I start?" in page.inner_text("main .thread")
+    assert "open-ended project" in llm.stream_calls[-1]["system"]
+    # Follow-up messages go from the conversation page.
+    page.locator("form[data-composer]").get_by_label("Your message").fill("And then?")
+    page.click("form[data-composer] button:text-is('Send')")
+    page.wait_for_selector("main .thread .turn.student:has-text('And then?')")
     assert page.errors == []

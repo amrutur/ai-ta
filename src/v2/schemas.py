@@ -208,6 +208,38 @@ class AssignmentUpdate(BaseModel):
         return self
 
 
+class ProjectPart(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
+    title: str = Field(min_length=1, max_length=200)
+    points: float = Field(gt=0, le=10_000)
+    guidance: str = Field(default="", max_length=8000,
+                          description="What you look for in this part; students see it")
+
+
+class ProjectSave(BaseModel):
+    """A project assignment (ARCHITECTURE §9.5): a brief and the parts it is marked on."""
+    title: str = Field(min_length=1, max_length=200)
+    brief: str = Field(default="", max_length=60_000, description="Markdown; students see it")
+    parts: list[ProjectPart] = Field(min_length=1, max_length=20)
+    publish: bool = False
+
+    @model_validator(mode="after")
+    def _unique(self):
+        ids = [p.id for p in self.parts]
+        if len(set(ids)) != len(ids):
+            raise ValueError("each part needs its own id")
+        return self
+
+
+class PartMark(BaseModel):
+    marks: float = Field(ge=0)
+    feedback: str = Field(default="", max_length=20_000)
+
+
+class ProjectMarks(BaseModel):
+    parts: dict[str, PartMark]
+
+
 class ExtensionSet(BaseModel):
     due_at: dt.datetime
 
@@ -221,7 +253,7 @@ class ThreadOpen(BaseModel):
     question_id: str | None = Field(default=None, description="None = general thread for the assignment")
 
 
-_CLIENTS = Literal["jupyterlab", "colab", "jupyter", "vscode", "mcp", "api"]
+_CLIENTS = Literal["jupyterlab", "colab", "jupyter", "vscode", "mcp", "api", "console"]
 
 
 _CELL_ID = r"^[A-Za-z0-9_-]{1,64}$"

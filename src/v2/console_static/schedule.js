@@ -1,11 +1,14 @@
 // Assignment kinds and dates (phase 8d), shared by the staff and student pages.
 import { badge } from './dom.js';
 
-export const KIND = { lab: 'Lab', quiz: 'Quiz', practice: 'Practice' };
+export const KIND = { lab: 'Lab', quiz: 'Quiz', practice: 'Practice', project: 'Project' };
+/** Kinds a notebook assignment can have (a project is made on its own form). */
+export const NOTEBOOK_KINDS = Object.entries(KIND).filter(([k]) => k !== 'project');
 export const KIND_HINT = {
   lab: 'Lab: the tutor helps, and it is graded.',
   quiz: 'Quiz: the tutor is off, and it is graded.',
   practice: 'Practice: the tutor helps, and it is not graded.',
+  project: 'Project: the tutor helps, and staff mark it part by part.',
 };
 
 export function when(s) {

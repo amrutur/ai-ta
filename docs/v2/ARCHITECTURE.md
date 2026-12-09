@@ -422,6 +422,27 @@ Stream protocol (`application/x-ndjson`): `start {thread_id, turn}`, then `heart
 - **Panels:** both panels show a one-line summary under the title (`aita.schedule.note`, in the kernel's time zone), for example "Quiz: the tutor is off. Due 20 Jan 2027, 23:59 IST. Late work is not accepted." Refusals reach them as the server's 403 message.
 - Assignment documents are cached in each process for `cache.ttl_s.assignment` (30 s), so a changed tutor switch reaches other instances within that time; the date checks use the current time and need no cache refresh.
 
+### 9.5 Projects (as built)
+
+A **project** is a fourth kind of assignment, for open-ended work with no notebook and no rubric. `src/v2/project.py` holds the logic, and `src/v2/routes_projects.py` the endpoints.
+
+- **Creating one:** `PUT …/assignments/{aid}/project` (instructor) takes `{title, brief, parts, publish}`. Each part is `{id, title, points, guidance}`; the console starts with *Code and results* and *Write-up*. The stored `assignment` has `format: "project"`, the brief as its preamble, and one question per part. That way the total points, the LMS grade column, release, extensions and the late rule all work as for notebooks. Saving again replaces the brief and parts and keeps the dates, extensions, submissions and LMS column. A project id can't be reused for a notebook upload, nor the other way round, and a PATCH can't change a project's kind. There is no notebook: `…/notebook` answers 404, and notebook submission and rubric grading answer 409.
+- **Submitting:** `POST …/project-submissions` (multipart) takes:
+  - `writeup`, a PDF of at most 20 MB, checked by its `%PDF-` header. It is stored as a course blob of kind `document`, private to the student and staff. Leaving it out keeps the previous attempt's write-up.
+  - `repo_url`, a GitHub link, `git@` address or `owner/name`.
+  - an optional `ref` (branch, tag or commit).
+  - `outputs_dir`, a directory in the repository.
+
+  The server resolves the ref to a commit through the GitHub API and checks that the outputs directory exists at that commit. Mistakes answer 422 with what to fix. The submission records `project = {repo: {url, owner, name, ref, commit, outputs_dir, files, outputs}, writeup: {sha256, name, size}}`, so later pushes don't change what is marked. The open date, closing and the late rule apply as for notebooks. The PDF is served at `GET …/submissions/{student|me}/writeup`, by a redirect to a signed URL.
+- **Private repositories:** the server reads GitHub with the token in `AITA_GITHUB_TOKEN`, if one is set. This should be a fine-grained token on the course's organisation with read-only *Contents* and *Metadata*, kept in Secret Manager. Without a token, only public repositories can be submitted. Because the token can read every repository in the organisation, a student could submit a classmate's repository. The staff submissions list therefore shows each submission's repository and flags any repository that more than one student submitted.
+- **AI review drafts, never marks:** `POST …/reviews` (TA or instructor, NDJSON progress like grading) drafts comments for each submission that has no current review. With `regrade`, it redrafts them all.
+  - **What the model gets:** the brief, the parts and their guidance, and the PDF as a file part. From the repository at the pinned commit: the file list, the markdown and code within a budget (README first; notebooks as cell sources plus short text outputs; virtual environments and build folders skipped), the outputs directory's text files, and up to 8 of its images.
+  - **What it returns:** JSON with `overall`, per-part `comments` addressed to the student, and `staff_notes` (claims to verify, results the code doesn't seem to produce, signs of copying). The prompt forbids marks.
+  - **Where it is kept:** the draft is stored as `submission.review` with its attempt and commit. Students never see it. A new attempt keeps the old draft, marked as for an older attempt.
+  - **Billing:** the call is billed as `purpose: grading`, `role: scoring`.
+- **Marks:** `PUT …/submissions/{student}/marks` (TA or instructor) takes marks and feedback for every part. Each part's marks must be at most its points. The late penalty applies as in §9.4. The grade has the same shape as a notebook grade, with parts as questions, and it is mirrored to v1. Changing marks unreleases the grade until the instructor releases again, which also updates the LMS.
+- **Tutor:** on by default. For a project, the system prompt says the work is open-ended: help with planning, methods, errors and judging results, but don't write the student's code or write-up and don't predict marks. A thread may be about the whole project or one part. In the console, students ask from the project page, and every student conversation page now has a message box. The panels show "Project: hand in the write-up and repository on the AI-TA web page."
+
 ## 10. Usage, quotas and payments
 
 - **Usage ledger:** every v2 LLM call (tutor, assessment, grading) appends `{ts, org_id, course_handle, user, purpose, role, model, input_tokens, output_tokens, cached_tokens, thoughts_tokens, total_tokens}` to `usage_events` (with `expire_at` for a 400-day TTL). It also increments `usage_daily/{org}_{yyyymmdd}` and `usage_monthly/{org}_{yyyymm}`, each broken down `by_course` and `by_purpose`. `total_tokens` includes thinking tokens, which are billed as output. Courses without an org are accounted under `_unassigned`. Reports: `GET /v2/orgs/{org}/usage?month=` (org admin), `GET /v2/platform/usage?month=` (platform admin).
@@ -448,7 +469,7 @@ lti_states/{state}                      nonce, issuer, reg_id, target_link_uri, 
 lti_nonces/{hash}                       expires_at   (single-use launch nonces; Firestore TTL)
 device_codes/{device_code}              user_code, status, email, expires_at (TTL)
 threads/{tid}, threads/{tid}/turns/{n} see §9.1
-courses/{ch}/assignments/{aid}/submissions/{email}   responses, attempt, status, grade {total, max, questions, released}, lms_sync
+courses/{ch}/assignments/{aid}/submissions/{email}   responses, attempt, status, grade {total, max, questions, released}, lms_sync; projects: project {repo, writeup}, review (§9.5)
 interaction_events/{auto}               append-only log: tutor_turn, tutor_error, submission, grade, grade_release (§14; exported to BigQuery later)
 usage_events/{auto}                     see §10 (TTL 400 days via expire_at)
 usage_daily/{org}_{yyyymmdd}            rolled-up counters (by_course, by_purpose)

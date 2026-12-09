@@ -286,6 +286,7 @@ def test_schedule_note(monkeypatch):
                  "late_policy": {"mode": "refuse"}}) == \
         "Quiz: the tutor is off. Due 20 Jan 2027, 18:29 UTC. Late work is not accepted."
     assert note({"kind": "practice", "tutor": True}) == "Practice: not graded."
+    assert note({"kind": "project", "tutor": True}) == "Project: hand in the write-up and repository on the AI-TA web page."
     n = note({"kind": "lab", "tutor": True, "due_at": "2027-01-20T18:29:00Z", "my_due_at": "2027-01-22T18:29:00Z",
               "late_policy": {"mode": "penalty", "penalty_percent_per_day": 10, "cutoff_days": 2}})
     assert n == ("Due 22 Jan 2027, 18:29 UTC (your extension). Late work loses 10% per started day. "

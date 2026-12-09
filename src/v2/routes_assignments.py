@@ -53,10 +53,14 @@ def _summary(doc: dict) -> dict:
     }
 
 
+def _project_parts(doc: dict) -> dict:
+    return {"parts": (doc.get("project") or {}).get("parts") or []} if schedule.is_project(doc) else {}
+
+
 def _student_view(doc: dict) -> dict:
     a = doc["assignment"]
     return {
-        **_summary(doc),
+        **_summary(doc), **_project_parts(doc),
         "preamble": a.get("preamble", ""),
         "questions": [
             {k: q.get(k) for k in ("id", "points", "prompt", "context", "kind", "objectives")}
@@ -135,6 +139,8 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
         media.setdefault(segs[i].item_id, []).append(ref["sha256"])
 
     existing = await store.get_assignment(course_handle, body.assignment_id)
+    if existing is not None and schedule.is_project(existing):
+        raise HTTPException(409, f"'{body.assignment_id}' is a project. Choose another id for the notebook.")
     now = utcnow()
     status = "published" if body.publish else (existing or {}).get("status", "draft")
     doc = {
@@ -204,7 +210,8 @@ async def get_assignment(course_handle: str, assignment_id: str,
     if doc is None or (access.role not in _STAFF and doc.get("status") not in _VISIBLE):
         raise HTTPException(404, f"Assignment '{assignment_id}' not found.")
     if access.role in _STAFF:
-        return {**_summary(doc), "assignment": doc["assignment"], "extensions": _extensions(doc)}
+        return {**_summary(doc), **_project_parts(doc), "assignment": doc["assignment"],
+                "extensions": _extensions(doc)}
     schedule.check_open(doc, staff=False)
     return {**_student_view(doc), "my_due_at": schedule.due_for(doc, principal.email)}
 
@@ -222,6 +229,8 @@ async def student_notebook(course_handle: str, assignment_id: str, request: Requ
     doc = await store.get_assignment(course_handle, assignment_id)
     if doc is None or (access.role not in _STAFF and doc.get("status") not in _VISIBLE):
         raise HTTPException(404, f"Assignment '{assignment_id}' not found.")
+    if schedule.is_project(doc):
+        raise HTTPException(404, "A project has no notebook.")
     schedule.check_open(doc, staff=access.role in _STAFF)
     rel = await store.get_release(course_handle, assignment_id)
     if rel is None:
@@ -254,6 +263,8 @@ async def update_assignment(course_handle: str, assignment_id: str, body: Assign
         raise HTTPException(400, "Nothing to update.")
     if fields.get("allow_agents"):
         await org_policy.check_agents_allowed(store, course_handle)
+    if "kind" in fields and (fields["kind"] == "project") != schedule.is_project(doc):
+        raise HTTPException(422, "A project can't become a notebook assignment, or the other way round.")
     if "kind" in fields and "tutor" not in fields:
         fields["tutor"] = None            # the tutor follows the new kind
     merged = {**doc, **fields}
@@ -262,7 +273,7 @@ async def update_assignment(course_handle: str, assignment_id: str, body: Assign
         raise HTTPException(422, "The due date must be after the open date.")
     fields["updated_at"] = utcnow()
     await store.update_assignment(course_handle, assignment_id, fields)
-    if "status" in fields:
+    if "status" in fields and not schedule.is_project(doc):    # v1 knows only notebooks
         active = fields["status"] == "published"
         v1 = bridge.v1_rubric(Assignment.from_dict(doc["assignment"]), active=active)
         await store.put_v1_notebook(course_handle, assignment_id, {**v1, "last_updated": fields["updated_at"]})

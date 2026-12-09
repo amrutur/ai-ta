@@ -123,6 +123,8 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 | Mark an assignment as a lab (tutor on), a quiz (tutor off) or practice (not graded); turn the tutor on or off per assignment | Done (8d) | Console: *Kind* at upload, and the assignment's *Settings* tab; `PATCH …/assignments/{aid}` |
 | Adaptive assignments (a graph of items) | Planned (7d) | ARCHITECTURE §16 |
 | Open and due dates, extensions and a late policy (accept, refuse, or a penalty per day with a cut-off) | Done (8d) | Console: the assignment's *Settings* tab; the dates go to the LMS grade column |
+| Set a project: a brief and the parts it is marked on (no notebook, no rubric) | Done (8g) | Console: *New project* on the course's assignments tab; the project's *Project* tab to change it. Private student repositories need `AITA_GITHUB_TOKEN` on the server (ARCHITECTURE §9.5) |
+| Review and mark projects part by part, with AI review drafts | Done (8g) | Console: *Draft AI reviews* on the project's submissions, then each submission's marks form (the AI never marks) |
 
 ### 4.3 During the assignment
 
@@ -159,6 +161,8 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 | Submit | Done | *Submit* in either panel |
 | See grade and feedback after release | Done | Console: the assignment page (marks and feedback per question; closed assignments stay listed); the panel; the LMS gradebook |
 | See the kind, open and due dates (with their extension) and the late rule | Done (8d) | Console course and assignment pages; one line under the title in both panels |
+| Hand in a project: a PDF write-up and a GitHub repository with an outputs directory | Done (8g) | Console: the project page's submit form; the commit is pinned when submitted |
+| Ask the tutor from the web | Done (8g) | Console: *Ask the tutor* on a project page; a message box on every conversation page |
 | Request a regrade | Planned (8b) | In the console and the panels |
 | Use their own AI agent with the tutor's rules | Planned (7c) | MCP server, when the instructor allows it |
 | v1 notebooks with `show_teaching_assist_button` | Done | `aita.compat` keeps them working |
@@ -195,6 +199,7 @@ Decided 2026-12-08, for the first real course in January 2027 (it uses no LMS; s
 
 1. **Web console** (phase 8), with course join links.
 2. **Assignment kinds and dates** (8d, done 2026-12-09): labs with the tutor, quizzes without it.
+2a. **Projects** (8g, done 2026-12-09): a PDF write-up and a GitHub repository, marked by staff part by part with AI review drafts.
 3. **Instructor mode in the JupyterLab panel** (phase 7, step 3): upload, preview, AI help writing questions and rubrics.
 4. **Grade review and regrades** (8b).
 5. **A staging dry run, then the production cut-over** (phase 10).
