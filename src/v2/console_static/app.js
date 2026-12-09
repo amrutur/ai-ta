@@ -1,6 +1,7 @@
 // The AI-TA console: one page per path under /console, rendered from the /v2 API.
 import { api } from './api.js';
 import { badge, h, link } from './dom.js';
+import { assignmentPage, coursePage, joinCoursePage, newCoursePage, submissionPage, threadPage } from './course.js';
 import { joinOrgPage, newOrgPage, orgPage } from './org.js';
 import { platformPage } from './platform.js';
 
@@ -16,7 +17,12 @@ const routes = [
   [/^\/console\/orgs\/new\/?$/, () => newOrgPage(ctx)],
   [/^\/console\/orgs\/([^/]+)\/join\/?$/, (o) => joinOrgPage(ctx, o)],
   [/^\/console\/orgs\/([^/]+)(?:\/([a-z]+))?\/?$/, (o, tab) => orgPage(ctx, o, tab)],
-  [/^\/console\/courses\/([^/]+)\/?$/, coursePage],
+  [/^\/console\/courses\/new\/?$/, () => newCoursePage(ctx)],
+  [/^\/console\/join\/([^/]+)\/?$/, (code) => joinCoursePage(ctx, code)],
+  [/^\/console\/courses\/([^/]+)\/assignments\/([^/]+)\/submissions\/([^/]+)\/?$/, (ch, a, s) => submissionPage(ctx, ch, a, s)],
+  [/^\/console\/courses\/([^/]+)\/assignments\/([^/]+)(?:\/([a-z]+))?\/?$/, (ch, a, tab) => assignmentPage(ctx, ch, a, tab)],
+  [/^\/console\/courses\/([^/]+)\/threads\/([^/]+)\/?$/, (ch, tid) => threadPage(ctx, ch, tid)],
+  [/^\/console\/courses\/([^/]+)(?:\/([a-z]+))?\/?$/, (ch, tab) => coursePage(ctx, ch, tab)],
 ];
 
 let me = null;            // /v2/me, refreshed on every full page load and after changes
@@ -122,10 +128,6 @@ function notFound() {
     h('p', {}, 'There is no console page at this address. ', link('/console', 'Go to your home page'), '.')];
 }
 
-function comingSoon(what) {
-  return notice(h('p', {}, `${what} are being built and will appear here.`));
-}
-
 // ---------------------------------------------------------------- views
 
 function home() {
@@ -153,7 +155,13 @@ function home() {
     `/console/courses/${encodeURIComponent(c.course_handle)}`, c.course_name || c.course_handle,
     c.role === 'student' ? c.course_handle : `${ROLE_LABEL[c.role]} · ${c.course_handle}`,
     c.status === 'pending' && badge(c.role === 'student' ? 'Waiting for the instructor' : 'Awaiting approval', 'pending'));
-  if (teaching.length) out.push(section('Courses you teach', teaching.map(courseCard)));
+  const canCreate = me.orgs.some((o) => o.status === 'active' && o.org_status === 'active');
+  if (teaching.length || canCreate) {
+    out.push(section('Courses you teach', [
+      ...teaching.map(courseCard),
+      canCreate && card('/console/courses/new', '+ New course', 'Create a course in your institution'),
+    ].filter(Boolean)));
+  }
   if (taking.length) out.push(section('Your courses', taking.map(courseCard)));
 
   if (!me.platform_admin && !me.orgs.length && !me.courses.length) {
@@ -166,18 +174,6 @@ function home() {
     );
   }
   return out;
-}
-
-function coursePage(ch) {
-  const c = me.courses.find((x) => x.course_handle === ch);
-  setCrumbs([[c ? (c.course_name || ch) : ch, null]]);
-  if (!c && !me.platform_admin) return notFound();
-  const staff = !c || c.role !== 'student';
-  return [h('h1', {}, c ? (c.course_name || ch) : ch),
-    c && c.status === 'pending'
-      ? notice(h('p', {}, 'Your request to join this course is waiting for the instructor to approve it.'))
-      : comingSoon(staff ? 'The course description, assignments, members and grading'
-                         : 'The course description, your assignments and your grades')];
 }
 
 render();

@@ -173,6 +173,17 @@ class Store:
         await self._course(ch).set(fields, merge=list(fields))
         cache.invalidate(self.db, "course", ch)
 
+    # -- course join links -----------------------------------------------------
+
+    async def get_join_code(self, code: str) -> dict | None:
+        return await self._get(self.db.collection("join_codes").document(code)) if code else None
+
+    async def set_join_code(self, code: str, ch: str) -> None:
+        await self.db.collection("join_codes").document(code).set({"course_handle": ch, "created_at": utcnow()})
+
+    async def delete_join_code(self, code: str) -> None:
+        await self.db.collection("join_codes").document(code).delete()
+
     # -- assignments (v2) ------------------------------------------------------
 
     def _assignment(self, ch: str, aid: str):

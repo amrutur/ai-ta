@@ -95,13 +95,14 @@ TAs can see members, submissions and students' conversations, and can run the gr
 
 | Action | Status | How |
 |---|---|---|
-| Create a course | API only (8, step 4) | Approved instructor: `POST /v2/orgs/{org}/courses {term_id, course_id, course_name, enrollment_mode}`. Or launch AI-TA from the LMS course and choose *create* |
-| Course settings (name, topics, enrollment mode, tutor on/off) | API only (8, step 4) | `PATCH /v2/courses/{ch}` |
-| Add instructors and TAs | API only (8, step 4) | `PUT /v2/courses/{ch}/members/{email} {role: instructor|ta}`; with an LMS, LMS roles map automatically |
+| Create a course | Done | Console: *New course* on the home page (approved instructors). Or launch AI-TA from the LMS course and choose *create* |
+| Course settings (name, topics, who can join, tutor on/off, progress notes) | Done | Console: *Course → Settings* |
+| Course page: description, links and announcements (markdown) | Done | Console: *Course → Settings* for the description and links; announcements on *Overview*. Every member sees them |
+| Add instructors and TAs | Done | Console: *Course → Members* (add someone, or make a student a TA); with an LMS, LMS roles map automatically |
 | Course prompts (tutor, scoring) | v1 only, then Planned (8c) | v1 `/update_course_prompt` |
 | Course material for the tutor (PDFs, notes) | v1 only, then Planned (8c) | v1 `/upload_course_materials`, `/build_course_index` |
-| Enrol students: roster CSV, approve requests | API only (8, step 4) | `POST /v2/courses/{ch}/members/import`, `PUT …/members/{email}` |
-| Share a join link for the course | Planned (8, step 4) | Following the link creates an enrolment request (or enrols directly in open mode) |
+| Enrol students: roster CSV, approve requests | Done | Console: *Course → Members* (approve one or all, import a roster, remove) |
+| Share a join link for the course | Done | Console: *Course → Members*. Following the link creates an enrolment request (or enrols directly in open mode). It can be turned off or replaced; once a course has one, joining needs it |
 | Enrol students from the LMS | Done | Students are added on first launch; `POST /v2/courses/{ch}/lti/roster-sync` syncs the whole class list |
 | Define the course's Python environment | Planned (8e) | See §6 |
 
@@ -112,8 +113,9 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 | Action | Status | How |
 |---|---|---|
 | Write a notebook in nbgrader, Otter or AI-TA format | Done | Any Jupyter or Colab; formats in ARCHITECTURE §6 |
-| Upload it as an assignment (draft or published) | API only (8, step 4) | `POST /v2/courses/{ch}/assignments {assignment_id, notebook, publish}`; the reply lists format warnings |
-| Publish, close, rename | API only (8, step 4) | `PATCH /v2/courses/{ch}/assignments/{aid} {status, title}` |
+| Upload it as an assignment (draft or published) | Done | Console: *Course → Assignments → Upload a notebook*; the format warnings are shown |
+| Publish, close | Done | Console: *Course → Assignments*. Rename: `PATCH /v2/courses/{ch}/assignments/{aid} {title}`, or upload again with a title |
+| Preview the questions; download the students' notebook | Done | Console: *Assignment → Questions* (solutions and rubrics folded away) |
 | Put it in the LMS course | Done | LMS *Add activity → AI-TA → Select content* (deep linking) |
 | Images, video, audio, LiDAR in the notebook | Done | Kept with the assignment and given to the tutor (ARCHITECTURE §15) |
 | Upload from JupyterLab ("upload as assignment"), preview as a student | Planned (7, step 3) | Instructor mode of the JupyterLab panel |
@@ -126,20 +128,20 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 
 | Action | Status | How |
 |---|---|---|
-| Read a student's conversations with the tutor | API only (8, step 4) | `GET /v2/courses/{ch}/assignments/{aid}/threads?student=…`, then `GET /v2/threads/{id}` |
-| Turn the tutor off for the course | API only (8, step 4) | `PATCH /v2/courses/{ch} {isactive_tutor: false}` |
-| Allow students' own AI agents (MCP) | API only, then Planned (7c) | `allow_agents` on the assignment; the MCP server itself is phase 7c |
-| Progress and usage at a glance | Planned (8, step 4) | |
+| Read a student's conversations with the tutor | Done | Console: *Assignment → Conversations* |
+| Turn the tutor off for the course | Done | Console: *Course → Settings* |
+| Allow students' own AI agents (MCP) | Done (switch), then Planned (7c) | Console: when uploading, or *Assignment → Questions*; only if the institution allows it. The MCP server itself is phase 7c |
+| Progress and usage at a glance | Partly done | Submitted, graded and released counts per assignment; per-course usage is on the institution's *Usage* tab. A course dashboard comes with 8b |
 
 ### 4.4 Grading
 
 | Action | Status | How |
 |---|---|---|
-| Grade all or some submissions with the AI grader | API only (8, step 4) | `POST …/assignments/{aid}/grade {students?, regrade}` (streams progress) |
-| Look at submissions and grades | API only (8, step 4) | `GET …/submissions`, `GET …/submissions/{student}` |
+| Grade all or some submissions with the AI grader | Done | Console: *Assignment → Submissions* (new ones, or regrade all), with live progress |
+| Look at submissions and grades | Done | Console: *Assignment → Submissions*, and each student's answers with marks and feedback |
 | Accept AI grades, or change a mark and feedback by hand | Planned (8b) | v1 has per-answer regrade (`/regrade_answer`) |
-| Release grades to students (and withdraw them) | API only (8, step 4) | `POST …/grades/release {release}` |
-| Push grades to the LMS gradebook | Done | Automatic on release when the course is linked to an LMS; `POST …/grades/lms-sync` resends |
+| Release grades to students (and withdraw them) | Done | Console: *Assignment → Submissions* |
+| Push grades to the LMS gradebook | Done | Automatic on release when the course is linked to an LMS; *Resend grades to the LMS* in the console |
 | Handle regrade requests | Planned (8b) | A queue in the console; accept with a new mark or decline with a note |
 
 ---
@@ -148,7 +150,8 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 
 | Action | Status | How |
 |---|---|---|
-| Join a course | Done | From the LMS (automatic), or `POST /v2/courses/{ch}/enroll` and wait for approval; a console page is planned (8, step 5) |
+| Join a course | Done | From the LMS (automatic), or the course's join link (`/console/join/{code}`), then wait for approval |
+| See the course page: description, links, announcements, assignments | Done | Console: the course's *Overview* |
 | Get the assignment notebook | Done | LMS activity link, or `GET …/assignments/{aid}/notebook`; a console download and "open in Colab" link are planned (8, step 5) |
 | Sign in from the notebook | Done | Sign-in link, or the *connect key* the LMS page shows |
 | Ask the tutor, per question, with the notebook as it is | Done | Colab/Jupyter: `import aita; aita.panel()`. JupyterLab: the AI-TA side panel (follows the current question) |

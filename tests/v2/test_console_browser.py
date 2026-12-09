@@ -487,3 +487,184 @@ def test_institution_page_access(page, server, world, client):
     page.goto(f"{server}/console/orgs/iisc/join")          # students may still see the join page
     page.wait_for_selector("main h1:text-is('Join IISc')")
     assert page.errors == [] or all("404" in e for e in page.errors)
+
+
+# --------------------------------------------------------------- step 4: course pages
+
+def course_url(server, world, tail=""):
+    return f"{server}/console/courses/{world['ch']}{tail}"
+
+
+def upload(client, ch, aid="hw1", publish=True):
+    from tests.v2.test_threads import notebook
+    r = client.post(f"/v2/courses/{ch}/assignments", headers=bearer(PROF),
+                    json={"assignment_id": aid, "notebook": notebook(), "publish": publish, "title": "Rigid bodies"})
+    assert r.status_code == 201, r.text
+
+
+def test_create_course_and_students_join(page, server, world, client):
+    sign_in(page, server, PROF, "Prof Essor")
+    page.click(".card:has-text('New course')")
+    page.wait_for_url("**/console/courses/new")
+    page.get_by_label("Course code").fill("CP261")
+    page.get_by_label("Term").fill("2027-jan")
+    page.get_by_label("Course name").fill("Estimation")
+    page.click("main button:text-is('Create course')")
+    page.wait_for_url("**/console/courses/*cp261")
+    handle = page.url.rsplit("/", 1)[1]
+    flashed(page, "Estimation is created.")
+    page.click("main .tabs a:text-is('Members')")
+    page.click("main button:text-is('Create a join link')")
+    flashed(page, "Join link created.")
+    url = page.inner_text("main code.copyable")
+    assert "/console/join/" in url
+
+    sign_in(page, server, NEWBIE, "New Student")
+    page.goto(url)
+    page.wait_for_selector("main h1:text-is('Estimation')")
+    assert "IISc" in page.inner_text("main dl")
+    page.click("main button:text-is('Ask to join')")
+    flashed(page, "Request sent.")
+    assert "waiting for the instructor" in page.inner_text("main .notice")
+
+    sign_in(page, server, PROF)
+    page.goto(f"{server}/console/courses/{handle}/members")
+    page.locator(f"tr[data-member='{NEWBIE}'] button:text-is('Approve')").click()
+    flashed(page, f"{NEWBIE} approved.")
+    # Turned off, the link tells students so.
+    confirm(page, "Turn off")
+    flashed(page, "Join link turned off.")
+    sign_in(page, server, "late@iisc.ac.in")
+    page.goto(url)
+    page.wait_for_selector("main .notice")
+    assert "turned off" in page.inner_text("main .notice")
+    page.goto(f"{server}/console/join/not-a-code")
+    page.wait_for_selector("main .notice")
+    assert "not valid" in page.inner_text("main .notice")
+    page.errors.clear()                                   # the deliberate 404
+
+
+def test_description_links_and_announcements(page, server, world):
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/settings"))
+    page.get_by_label("Description").fill("# Welcome\nLabs use **phones**. [Bad](javascript:alert(1)) and https://example.edu/notes")
+    page.get_by_label("Links").fill("Syllabus | https://example.edu/syllabus")
+    page.click("main button:text-is('Save settings')")
+    flashed(page, "Settings saved.")
+    page.click("main .tabs a:text-is('Overview')")
+    page.wait_for_selector("main .prose h3:text-is('Welcome')")
+    assert page.locator("main .prose strong").inner_text() == "phones"
+    hrefs = page.locator("main a[target=_blank]").evaluate_all("els => els.map(e => e.getAttribute('href'))")
+    assert "https://example.edu/syllabus" in hrefs and "https://example.edu/notes" in hrefs
+    assert not any(h.startswith("javascript") for h in hrefs)
+    page.get_by_label("New announcement").fill("Lab 1 is **out**.")
+    page.click("main button:text-is('Post')")
+    flashed(page, "Announcement posted.")
+
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world))
+    page.wait_for_selector("main .announcements")
+    assert "Lab 1 is out." in page.inner_text("main .announcements")
+    assert page.locator("main .tabs").count() == 0                     # students: overview only
+    assert page.locator("main button:text-is('Delete')").count() == 0
+    page.goto(course_url(server, world, "/members"))
+    page.wait_for_selector("main h1")
+    assert page.inner_text("main h1") == "Page not found"
+    assert page.errors == []
+
+
+def test_upload_publish_grade_release(page, server, world, client, llm):
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/assignments"))
+    import json as _json
+
+    from tests.v2.test_threads import notebook
+    page.set_input_files("#upload-file", files=[{"name": "lab1.ipynb", "mimeType": "application/json",
+                                                  "buffer": _json.dumps(notebook()).encode()}])
+    assert page.get_by_label("Assignment id").input_value() == "lab1"
+    page.click("main button:text-is('Upload')")
+    flashed(page, "uploaded (version 1, 2 questions, 5 points")
+    row = page.locator("tr[data-assignment=lab1]")
+    assert "Draft" in row.inner_text()
+    row.locator("button:text-is('Publish')").click()
+    row.locator(".confirm button:text-is('Yes')").click()
+    flashed(page, "is published.")
+
+    r = client.post(f"/v2/courses/{world['ch']}/assignments/lab1/submissions", headers=bearer(STUDENT),
+                    json={"notebook": notebook(dof_answer="Six.", jac_answer=""), "client": "jupyterlab"})
+    assert r.status_code == 201, r.text
+    page.click("tr[data-assignment=lab1] a")
+    page.wait_for_selector("main .tabs a:text-is('Submissions')")
+    assert "1 of 1 student submitted" in page.inner_text("main")
+    page.click("main button:text-is('Grade 1 new submission')")
+    flashed(page, "Grading finished: 1 graded")
+    assert "/ 5" in page.locator(f"tr[data-student='{STUDENT}']").inner_text()
+    confirm(page, "Release grades")
+    flashed(page, "1 grades released to students.")
+    mine = client.get(f"/v2/courses/{world['ch']}/assignments/lab1/submissions/me", headers=bearer(STUDENT)).json()
+    assert mine["grade"]["max"] == 5
+
+    page.click(f"tr[data-student='{STUDENT}'] a")
+    page.wait_for_selector("main section[data-question=dof]")
+    assert "Six." in page.inner_text("main section[data-question=dof]")
+    page.go_back()
+    page.click("main .tabs a:text-is('Questions')")
+    page.wait_for_selector("main section[data-question=jac]")
+    assert "Define the manipulator Jacobian." in page.inner_text("main")
+    href = page.locator("main a:text-is(\"Download the students' notebook\")").get_attribute("href")
+    nb = client.get(href, headers=bearer(PROF)).json()
+    assert nb["metadata"]["aita"]["assignment_id"] == "lab1"
+    assert page.errors == []
+
+
+def test_members_roles_and_roster(page, server, world):
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/members"))
+    page.locator(f"tr[data-member='{STUDENT}'] button:text-is('Make TA')").click()
+    flashed(page, f"{STUDENT} is now a teaching assistant.")
+    page.click("main summary:text-is('Import a roster')")
+    page.get_by_label("Roster (CSV)").fill("name,email\nAsha Rao,asha@iisc.ac.in\nBad Row,not-an-email\n")
+    page.click("main button:text-is('Import')")
+    flashed(page, "Roster imported: 1 added")
+    assert "Asha Rao" in page.locator("tr[data-member='asha@iisc.ac.in']").inner_text()
+    row = page.locator("tr[data-member='asha@iisc.ac.in']")
+    row.locator("button:text-is('Remove')").click()
+    row.locator(".confirm button:text-is('Yes')").click()
+    flashed(page, "asha@iisc.ac.in removed.")
+    assert page.locator(f"tr[data-member='{PROF}'] button").count() == 0
+
+    # The new TA sees staff tabs, but no settings and no instructor actions.
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world))
+    page.wait_for_selector("main .tabs")
+    assert page.locator("main .tabs a").all_inner_texts() == ["Overview", "Assignments", "Members"]
+    page.click("main .tabs a:text-is('Members')")
+    page.wait_for_selector("main table")
+    assert page.locator("main button:text-is('Remove')").count() == 0
+    assert page.locator("main form").count() == 0
+    assert page.errors == []
+
+
+def test_conversations(page, server, world, client, llm):
+    upload(client, world["ch"])
+    base = f"/v2/courses/{world['ch']}/assignments/hw1"
+    tid = client.post(f"{base}/threads", headers=bearer(STUDENT), json={"question_id": "dof"}).json()["thread_id"]
+    r = client.post(f"/v2/threads/{tid}/messages", headers=bearer(STUDENT),
+                    json={"message": "Is it <b>six</b>?", "client": "jupyterlab"})
+    assert r.status_code == 200
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/assignments/hw1/conversations"))
+    page.click(f"main a:text-is('{STUDENT}')")
+    page.wait_for_selector("main .turn.tutor")
+    assert "Is it <b>six</b>?" in page.inner_text("main .turn.student")       # shown as text
+    assert page.locator("main .turn.student b").count() == 0
+    assert page.errors == []
+
+
+def test_course_pages_fit_a_phone(page, server, world):
+    page.set_viewport_size({"width": 375, "height": 740})
+    sign_in(page, server, PROF)
+    for tail in ("", "/members", "/settings", "/assignments"):
+        page.goto(course_url(server, world, tail))
+        page.wait_for_selector("main .tabs")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), tail

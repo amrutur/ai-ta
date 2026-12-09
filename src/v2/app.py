@@ -30,6 +30,7 @@ def build_router() -> APIRouter:
     router.include_router(routes_orgs.router)
     router.include_router(routes_platform.router)
     router.include_router(routes_courses.router)
+    router.include_router(routes_courses.join_router)
     router.include_router(routes_assignments.router)
     router.include_router(routes_threads.router)
     router.include_router(routes_submissions.router)

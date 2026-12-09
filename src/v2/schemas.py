@@ -89,13 +89,57 @@ class CourseCreate(BaseModel):
     enrollment_mode: Literal["open", "approval", "lti"] = "approval"
 
 
+class CourseLink(BaseModel):
+    label: str = Field(min_length=1, max_length=100)
+    url: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("label")
+    @classmethod
+    def _label(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("a link needs a label")
+        return v
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, v: str) -> str:
+        v = v.strip()
+        if not re.match(r"^(https?://[^\s]+|mailto:[^\s]+)$", v, re.I):
+            raise ValueError("links must start with https://, http:// or mailto:")
+        return v
+
+
 class CourseUpdate(BaseModel):
-    course_name: str | None = None
+    course_name: str | None = Field(default=None, min_length=1, max_length=200)
     course_topics: str | None = None
+    description: str | None = Field(default=None, max_length=20_000,
+                                    description="Markdown shown on the course page")
+    links: list[CourseLink] | None = Field(default=None, max_length=30)
+
+    @field_validator("course_name")
+    @classmethod
+    def _name(cls, v: str | None) -> str | None:
+        if v is not None and not v.strip():
+            raise ValueError("the course needs a name")
+        return v.strip() if v is not None else v
     enrollment_mode: Literal["open", "approval", "lti"] | None = None
     isactive_tutor: bool | None = None
     assessment_enabled: bool | None = Field(
         default=None, description="Hidden per-turn assessment for analytics (default on)")
+
+
+class JoinLinkSet(BaseModel):
+    enabled: bool = True
+    reissue: bool = Field(default=False, description="Replace the code; the old link stops working")
+
+
+class AnnouncementCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=5000, description="Markdown")
+
+
+class EnrollBody(BaseModel):
+    code: str | None = Field(default=None, max_length=64, description="The course's join code, when it has one")
 
 
 class MemberSet(BaseModel):

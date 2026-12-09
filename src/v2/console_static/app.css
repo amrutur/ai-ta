@@ -167,3 +167,22 @@ code.copyable { word-break: break-all; padding: .3rem .5rem; border: 1px solid v
 .meter .fill { height: 100%; background: var(--ok); }
 .meter .fill.warn { background: var(--warn-border); }
 .meter .fill.bad { background: var(--error-border); }
+
+/* Course pages (phase 8, step 4). */
+.prose { line-height: 1.55; max-width: 48rem; }
+.prose > :first-child { margin-top: 0; }
+.prose > :last-child { margin-bottom: 0; }
+.prose pre, pre.log, .question pre { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: .6rem .8rem; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+.prose code { background: var(--panel); border-radius: 4px; padding: 0 .25rem; }
+.prose pre code { background: none; padding: 0; }
+.prose blockquote { margin: .5rem 0; padding-left: .8rem; border-left: 3px solid var(--border); color: var(--muted); }
+ul.links { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; list-style: none; padding: 0; margin: 1rem 0; }
+ul.links a { font-weight: 600; }
+.announcements .box .action { margin-top: .4rem; display: inline-block; }
+pre.log { max-height: 14rem; overflow-y: auto; font-size: .85rem; }
+.question h3 { margin: .2rem 0 .6rem; }
+.thread { display: flex; flex-direction: column; gap: .8rem; max-width: 48rem; }
+.turn { border: 1px solid var(--border); border-radius: 8px; padding: .6rem .9rem; }
+.turn.student { background: var(--panel); }
+.pre-wrap { white-space: pre-wrap; }
+a.button { display: inline-block; text-decoration: none; }

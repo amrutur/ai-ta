@@ -95,7 +95,8 @@ export async function orgPage(ctx, orgId, tab) {
   const org = await api(`/orgs/${enc(orgId)}`);
   if (!isAdmin) {
     ctx.setCrumbs([[org.name, null]]);
-    return [h('h1', {}, org.name), h('p', {}, 'You are an instructor here, so you can create courses in this institution.')];
+    return [h('h1', {}, org.name), h('p', {}, 'You are an instructor here, so you can create courses in this institution.'),
+      h('p', {}, link(`/console/courses/new?org=${enc(orgId)}`, 'Create a course'))];
   }
   tab = tab || 'instructors';
   const view = VIEWS[tab];
@@ -178,15 +179,18 @@ async function instructorsView(ctx, org) {
 
 async function coursesView(ctx, org) {
   const { courses } = await api(`/orgs/${enc(org.org_id)}/courses`);
+  // An org admin sees every course here, but opens only those they belong to.
+  const canOpen = (c) => ctx.me.platform_admin || ctx.me.courses.some((m) => m.course_handle === c.course_handle && m.status === 'active');
   const MODE = { open: 'Anyone with the link', approval: 'Instructor approves', lti: 'From the LMS' };
-  return table([
-    { label: 'Course', cell: (c) => [h('div', { class: 'strong' }, c.course_name), h('div', { class: 'muted small' }, c.course_handle)] },
+  return [h('p', {}, link(`/console/courses/new?org=${enc(org.org_id)}`, 'Create a course')), table([
+    { label: 'Course', cell: (c) => [canOpen(c) ? link(`/console/courses/${enc(c.course_handle)}`, c.course_name) : h('div', { class: 'strong' }, c.course_name),
+      h('div', { class: 'muted small' }, c.course_handle)] },
     { label: 'Term', cell: (c) => c.term_id || '—' },
     { label: 'Instructor', cell: (c) => [c.instructor_name || '', h('div', { class: 'muted small' }, c.instructor_email || '')] },
     { label: 'Enrolment', cell: (c) => MODE[c.enrollment_mode] || c.enrollment_mode },
     { label: 'Tutor', cell: (c) => (c.isactive_tutor === false ? badge('Off', 'bad') : badge('On', 'ok')) },
     { label: 'Created', cell: (c) => fmt.date(c.created_at) },
-  ], courses, { empty: 'No courses yet. Instructors create them from their home page.' });
+  ], courses, { empty: 'No courses yet. Instructors create them from their home page.' })];
 }
 
 // ------------------------------------------------------------------ usage

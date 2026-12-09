@@ -1,0 +1,640 @@
+// Course pages (console step 4): create a course, the student join page, the
+// course page (overview for everyone; assignments, members and settings for
+// staff), an assignment's submissions, conversations and questions, one
+// submission and one conversation.
+import { api, ApiError, apiStream } from './api.js';
+import { badge, h, link } from './dom.js';
+import { markdown } from './markdown.js';
+import { actionButton, field, fmt, statusLine, table, tabs } from './ui.js';
+
+const enc = encodeURIComponent;
+const ROLE = { student: 'Student', ta: 'Teaching assistant', instructor: 'Instructor' };
+const MODE = { approval: 'Students ask; you approve', open: 'Anyone with the join link', lti: 'From the LMS' };
+const STATUS = { draft: ['Draft', 'pending'], published: ['Published', 'ok'], closed: ['Closed', ''] };
+const coursePath = (ch) => `/console/courses/${enc(ch)}`;
+const apiCourse = (ch) => `/courses/${enc(ch)}`;
+const isStaff = (role) => role === 'instructor' || role === 'ta';
+
+function when(s) {
+  return s ? new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function notice(...children) {
+  return h('div', { class: 'notice' }, ...children);
+}
+
+function prose(text) {
+  return h('div', { class: 'prose' }, markdown(text));
+}
+
+/** The course and the caller's role in it; null when they may not see it. */
+async function loadCourse(ctx, ch) {
+  const mine = ctx.me.courses.find((c) => c.course_handle === ch);
+  if (!mine && !ctx.me.platform_admin) return null;
+  if (mine && mine.status === 'pending') return { pending: true, course_name: mine.course_name || ch };
+  try {
+    return await api(apiCourse(ch));
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 403)) return null;
+    throw err;
+  }
+}
+
+// ------------------------------------------------------------------ create
+
+export async function newCoursePage(ctx) {
+  ctx.setCrumbs([['New course', null]]);
+  const orgs = ctx.me.orgs.filter((o) => o.status === 'active' && o.org_status === 'active');
+  if (!orgs.length) {
+    return [h('h1', {}, 'New course'), notice(h('p', {},
+      "You can create courses once an institution has approved you as an instructor. Ask your institution's AI-TA administrator for its join link."))];
+  }
+  const wanted = new URLSearchParams(location.search).get('org');
+  const status = statusLine();
+  const org = field('Institution', { tag: 'select', options: orgs.map((o) => [o.org_id, o.name]),
+    value: orgs.some((o) => o.org_id === wanted) ? wanted : orgs[0].org_id });
+  const cid = field('Course code', { required: true, maxlength: 40, placeholder: 'CP260' });
+  const term = field('Term', { required: true, maxlength: 40, placeholder: '2027-jan' },
+    'The course code and term make the course address, so they cannot be changed later.');
+  const name = field('Course name', { required: true, maxlength: 200, placeholder: 'Perception' });
+  const topics = field('Topics', { tag: 'textarea', rows: 3, placeholder: 'Cameras, IMUs, filtering, SLAM…' },
+    'The tutor uses these to stay on the subject.');
+  const mode = field('Who can join', { tag: 'select', options: [
+    ['', "The institution's default"], ['approval', MODE.approval], ['open', MODE.open]] });
+  const create = async () => {
+    if (!cid.input.value.trim() || !term.input.value.trim() || !name.input.value.trim()) {
+      throw new Error('Enter a course code, a term and a name.');
+    }
+    const body = { course_id: cid.input.value.trim(), term_id: term.input.value.trim(),
+      course_name: name.input.value.trim(), course_topics: topics.input.value.trim() };
+    if (mode.input.value) body.enrollment_mode = mode.input.value;
+    const c = await api(`/orgs/${enc(org.input.value)}/courses`, { method: 'POST', body });
+    ctx.refresh(`${c.course_name} is created. Next: describe it in Settings, then share the join link from Members.`,
+      coursePath(c.course_handle));
+  };
+  return [
+    h('h1', {}, 'New course'),
+    status,
+    h('form', { class: 'stack-form', onsubmit: (e) => e.preventDefault() },
+      orgs.length > 1 ? org.el : null, cid.el, term.el, name.el, topics.el, mode.el,
+      h('div', { class: 'actions' }, actionButton('Create course', create, { kind: 'primary', status }))),
+  ];
+}
+
+// ------------------------------------------------------------------ join (students)
+
+export async function joinCoursePage(ctx, code) {
+  ctx.setCrumbs([['Join a course', null]]);
+  let c;
+  try {
+    c = await api(`/join/${enc(code)}`);
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.status !== 404) throw err;
+    return [h('h1', {}, 'Join a course'), notice(h('p', {}, err.message))];
+  }
+  ctx.setCrumbs([[c.course_name, null], ['Join', null]]);
+  const status = statusLine();
+  const about = h('dl', { class: 'kv' },
+    h('dt', {}, 'Institution'), h('dd', {}, c.institution || '—'),
+    h('dt', {}, 'Term'), h('dd', {}, c.term_id || '—'),
+    c.instructor_name && [h('dt', {}, 'Instructor'), h('dd', {}, c.instructor_name)]);
+  let body;
+  if (c.your_role && c.your_status === 'active') {
+    body = h('p', {}, `You are already in this course as ${ROLE[c.your_role].toLowerCase()}. `,
+      link(coursePath(c.course_handle), 'Go to the course'), '.');
+  } else if (c.your_status === 'pending') {
+    body = notice(h('p', {}, 'Your request to join is waiting for the instructor to approve it.'));
+  } else if (c.your_status === 'removed') {
+    body = notice(h('p', {}, 'You were removed from this course. Contact the instructor.'));
+  } else if (c.enrollment_mode === 'lti') {
+    body = notice(h('p', {}, 'This course is run from your LMS. Open it from your course page there.'));
+  } else if (!c.enabled) {
+    body = notice(h('p', {}, 'Joining this course is turned off. Ask the instructor.'));
+  } else {
+    const open = c.enrollment_mode === 'open';
+    body = [
+      h('p', {}, open ? 'Join to see its assignments and use the tutor.'
+        : 'Ask to join. The instructor approves the request, and then you can see its assignments.'),
+      status,
+      actionButton(open ? 'Join the course' : 'Ask to join', async () => {
+        const r = await api(`/join/${enc(code)}`, { method: 'POST' });
+        if (r.status === 'active') ctx.refresh(`You joined ${c.course_name}.`, coursePath(r.course_handle));
+        else ctx.refresh('Request sent. The instructor will approve it.');
+      }, { kind: 'primary', status }),
+    ];
+  }
+  return [h('h1', {}, c.course_name), about, body];
+}
+
+// ------------------------------------------------------------------ course page
+
+const TABS = [['overview', 'Overview'], ['assignments', 'Assignments'], ['members', 'Members'], ['settings', 'Settings']];
+
+export async function coursePage(ctx, ch, tab) {
+  const c = await loadCourse(ctx, ch);
+  if (!c) return null;
+  if (c.pending) {
+    ctx.setCrumbs([[c.course_name, null]]);
+    return [h('h1', {}, c.course_name),
+      notice(h('p', {}, 'Your request to join this course is waiting for the instructor to approve it.'))];
+  }
+  const role = c.your_role;
+  const visible = TABS.filter(([k]) => (k === 'overview' || isStaff(role)) && (k !== 'settings' || role === 'instructor'));
+  tab = tab || 'overview';
+  const entry = visible.find(([k]) => k === tab);
+  if (!entry) return null;
+  ctx.setCrumbs(tab === 'overview' ? [[c.course_name, null]] : [[c.course_name, coursePath(ch)], [entry[1], null]]);
+  const view = { overview: overviewView, assignments: assignmentsView, members: membersView, settings: settingsView }[tab];
+  return [
+    h('h1', {}, c.course_name),
+    h('p', { class: 'muted' }, [c.term_id, c.course_handle].filter(Boolean).join(' · ')),
+    visible.length > 1 ? tabs(visible.map(([k, l]) => [l, k === 'overview' ? coursePath(ch) : `${coursePath(ch)}/${k}`, k === tab])) : null,
+    await view(ctx, c, role),
+  ];
+}
+
+async function overviewView(ctx, c, role) {
+  const ch = c.course_handle;
+  const instructor = role === 'instructor';
+  const status = statusLine();
+  const out = [];
+
+  if (c.description) out.push(prose(c.description));
+  else if (instructor) out.push(h('p', { class: 'muted' }, 'No description yet. ', link(`${coursePath(ch)}/settings`, 'Write one in Settings'), ': the syllabus, how to set up, where the labs are.'));
+  if (c.links.length) {
+    out.push(h('ul', { class: 'links' }, c.links.map((l) => h('li', {},
+      h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, l.label)))));
+  }
+
+  out.push(h('h2', {}, 'Announcements'), status);
+  if (instructor) {
+    const text = field('New announcement', { tag: 'textarea', rows: 3, maxlength: 5000 }, 'Markdown works here.');
+    out.push(h('form', { class: 'stack-form', onsubmit: (e) => e.preventDefault() }, text.el,
+      h('div', { class: 'actions' }, actionButton('Post', async () => {
+        if (!text.input.value.trim()) throw new Error('Write the announcement first.');
+        await api(`${apiCourse(ch)}/announcements`, { method: 'POST', body: { text: text.input.value } });
+        ctx.refresh('Announcement posted.');
+      }, { kind: 'primary', status }))));
+  }
+  out.push(c.announcements.length
+    ? h('div', { class: 'announcements' }, c.announcements.map((a) => h('article', { class: 'box', 'data-announcement': a.id },
+      h('div', { class: 'muted small' }, `${when(a.created_at)}${a.by_name ? ` · ${a.by_name}` : ''}`),
+      prose(a.text),
+      instructor && actionButton('Delete', async () => {
+        await api(`${apiCourse(ch)}/announcements/${enc(a.id)}`, { method: 'DELETE' });
+        ctx.refresh('Announcement deleted.');
+      }, { kind: 'danger', confirm: 'Delete this announcement?', status }))))
+    : h('p', { class: 'muted' }, 'No announcements yet.'));
+
+  if (role === 'student') {
+    const { assignments } = await api(`${apiCourse(ch)}/assignments`);
+    out.push(h('h2', {}, 'Assignments'), table([
+      { label: 'Assignment', cell: (a) => a.title || a.assignment_id },
+      { label: 'Questions', cell: (a) => a.num_questions, cls: 'num' },
+      { label: 'Points', cell: (a) => fmt.int(a.total_points), cls: 'num' },
+    ], assignments, { empty: 'No assignments yet.' }));
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ assignments
+
+async function readNotebook(file) {
+  if (!file) throw new Error('Choose a notebook (.ipynb) first.');
+  try {
+    return JSON.parse(await file.text());
+  } catch {
+    throw new Error(`${file.name} is not a notebook: it isn't valid JSON.`);
+  }
+}
+
+async function assignmentsView(ctx, c, role) {
+  const ch = c.course_handle;
+  const instructor = role === 'instructor';
+  const { assignments } = await api(`${apiCourse(ch)}/assignments`);
+  const status = statusLine();
+  const setStatus = (a, s, msg) => async () => {
+    await api(`${apiCourse(ch)}/assignments/${enc(a.assignment_id)}`, { method: 'PATCH', body: { status: s } });
+    ctx.refresh(msg);
+  };
+  const out = [status, table([
+    { label: 'Assignment', cell: (a) => [link(`${coursePath(ch)}/assignments/${enc(a.assignment_id)}`, a.title || a.assignment_id),
+      h('div', { class: 'muted small' }, a.assignment_id)] },
+    { label: 'Status', cell: (a) => badge(...(STATUS[a.status] || [a.status])) },
+    { label: 'Questions', cell: (a) => a.num_questions, cls: 'num' },
+    { label: 'Points', cell: (a) => fmt.int(a.total_points), cls: 'num' },
+    { label: 'Updated', cell: (a) => fmt.date(a.updated_at) },
+    instructor && { label: '', cell: (a) => h('div', { class: 'actions' },
+      a.status !== 'published' && actionButton('Publish', setStatus(a, 'published', `${a.title} is published.`),
+        { kind: 'primary', confirm: `Publish ${a.title}? Students will see it.`, status }),
+      a.status === 'published' && actionButton('Close', setStatus(a, 'closed', `${a.title} is closed.`),
+        { confirm: `Close ${a.title}? Students can no longer submit.`, status })) },
+  ].filter(Boolean), assignments, { empty: 'No assignments yet.', rowAttrs: (a) => ({ 'data-assignment': a.assignment_id }) })];
+
+  if (instructor) {
+    const upStatus = statusLine();
+    const file = h('input', { type: 'file', accept: '.ipynb,application/json', id: 'upload-file' });
+    const aid = field('Assignment id', { maxlength: 100, pattern: '[A-Za-z0-9][A-Za-z0-9_.\\-]*', placeholder: 'lab1' },
+      'Letters, digits, "_", "-" and ".". Uploading again with the same id replaces the assignment and keeps its submissions.');
+    const title = field('Title', { maxlength: 200, placeholder: 'From the notebook' });
+    const agents = h('input', { type: 'checkbox', id: 'upload-agents' });
+    const publish = h('input', { type: 'checkbox', id: 'upload-publish' });
+    file.addEventListener('change', () => {
+      const f = file.files[0];
+      if (f && !aid.input.value) aid.input.value = f.name.replace(/\.ipynb$/i, '').replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '');
+    });
+    const upload = async () => {
+      const nb = await readNotebook(file.files[0]);
+      if (!aid.input.value || !aid.input.checkValidity()) throw new Error('Enter a valid assignment id.');
+      const r = await api(`${apiCourse(ch)}/assignments`, { method: 'POST', body: {
+        assignment_id: aid.input.value, notebook: nb, title: title.input.value.trim() || null,
+        allow_agents: agents.checked, publish: publish.checked } });
+      const head = `${r.title} uploaded (version ${r.version}, ${r.num_questions} questions, ${fmt.int(r.total_points)} points, ${r.format} format).`;
+      ctx.refresh(r.warnings.length ? `${head} Check: ${r.warnings.join(' ')}` : head);
+    };
+    out.push(
+      h('h2', {}, 'Upload a notebook'),
+      h('p', { class: 'muted' }, 'An instructor notebook in nbgrader, otter or AI-TA format, with solutions and rubrics. Students get it without them.'),
+      upStatus,
+      h('form', { class: 'stack-form', onsubmit: (e) => e.preventDefault() },
+        h('div', { class: 'field' }, h('label', { for: 'upload-file' }, 'Notebook'), file),
+        aid.el, title.el,
+        h('label', { class: 'check' }, agents, " Allow students' own AI agents (through MCP)"),
+        h('label', { class: 'check' }, publish, ' Publish now (otherwise it stays a draft that only staff see)'),
+        h('div', { class: 'actions' }, actionButton('Upload', upload, { kind: 'primary', status: upStatus }))),
+    );
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ members
+
+async function membersView(ctx, c, role) {
+  const ch = c.course_handle;
+  const instructor = role === 'instructor';
+  const { members } = await api(`${apiCourse(ch)}/members`);
+  const status = statusLine();
+  const put = (m, body, msg) => async () => {
+    await api(`${apiCourse(ch)}/members/${enc(m.email)}`, { method: 'PUT', body: { role: m.role, status: m.status, name: m.name || '', ...body } });
+    ctx.refresh(msg);
+  };
+  const remove = (m, msg) => async () => {
+    await api(`${apiCourse(ch)}/members/${enc(m.email)}`, { method: 'DELETE' });
+    ctx.refresh(msg);
+  };
+  const pending = members.filter((m) => m.status === 'pending');
+  const active = members.filter((m) => m.status === 'active')
+    .sort((a, b) => (['instructor', 'ta', 'student'].indexOf(a.role) - ['instructor', 'ta', 'student'].indexOf(b.role)) || a.email.localeCompare(b.email));
+  const who = (m) => [h('div', {}, m.name || m.email), m.name && h('div', { class: 'muted small' }, m.email)];
+  const out = [status, joinBox(ctx, c, instructor, status)];
+
+  if (pending.length) {
+    out.push(h('h2', {}, `Waiting for approval (${pending.length})`), table([
+      { label: 'Person', cell: who },
+      { label: 'Asked on', cell: (m) => fmt.date(m.updated_at) },
+      instructor && { label: '', cell: (m) => h('div', { class: 'actions' },
+        actionButton('Approve', put(m, { status: 'active' }, `${m.email} approved.`), { kind: 'primary', status }),
+        actionButton('Decline', remove(m, `${m.email}'s request declined.`), { confirm: `Decline ${m.email}?`, status })) },
+    ].filter(Boolean), pending, { rowAttrs: (m) => ({ 'data-member': m.email }) }));
+    if (instructor && pending.length > 1) {
+      out.push(h('div', { class: 'actions' }, actionButton(`Approve all ${pending.length}`, async () => {
+        for (const m of pending) await put(m, { status: 'active' }, null)();
+        ctx.refresh(`${pending.length} students approved.`);
+      }, { confirm: `Approve all ${pending.length} requests?`, status })));
+    }
+  }
+
+  const counts = { instructor: 0, ta: 0, student: 0 };
+  active.forEach((m) => { counts[m.role] = (counts[m.role] || 0) + 1; });
+  out.push(h('h2', {}, 'Members'),
+    h('p', { class: 'muted' }, `${plural(counts.student, 'student')}, ${plural(counts.ta, 'teaching assistant')}, ${plural(counts.instructor, 'instructor')}.`),
+    table([
+      { label: 'Person', cell: who },
+      { label: 'Role', cell: (m) => ROLE[m.role] || m.role },
+      { label: 'Added by', cell: (m) => ({ self: 'Join link', roster: 'Roster', manual: 'Staff', lti: 'LMS', nrps: 'LMS' }[m.source] || m.source || '—') },
+      instructor && { label: '', cell: (m) => (m.email === ctx.me.email ? h('span', { class: 'muted' }, 'You') : h('div', { class: 'actions' },
+        m.role === 'student' && actionButton('Make TA', put(m, { role: 'ta' }, `${m.email} is now a teaching assistant.`), { status }),
+        m.role === 'ta' && actionButton('Make student', put(m, { role: 'student' }, `${m.email} is now a student.`), { status }),
+        actionButton('Remove', remove(m, `${m.email} removed.`), { kind: 'danger', confirm: `Remove ${m.email} from the course?`, status }))) },
+    ].filter(Boolean), active, { empty: 'No members yet.', rowAttrs: (m) => ({ 'data-member': m.email }) }));
+
+  if (instructor) out.push(addMembers(ctx, ch));
+  return out;
+}
+
+function joinBox(ctx, c, instructor, status) {
+  const ch = c.course_handle;
+  const set = (body, msg) => async () => {
+    await api(`${apiCourse(ch)}/join-link`, { method: 'POST', body });
+    ctx.refresh(msg);
+  };
+  if (c.enrollment_mode === 'lti') {
+    return h('div', { class: 'box' }, h('p', {}, 'Members of this course come from the LMS. Students open it from the LMS course page.'),
+      instructor && actionButton('Sync the roster from the LMS', async () => {
+        const r = await api(`${apiCourse(ch)}/lti/roster-sync`, { method: 'POST' });
+        ctx.refresh(`Roster synced: ${r.added?.length ?? 0} added, ${r.removed?.length ?? 0} removed.`);
+      }, { status }));
+  }
+  const join = c.join;
+  if (!join || !join.code) {
+    return h('div', { class: 'box' },
+      h('p', {}, h('strong', {}, 'Join link: '), 'students follow it, sign in and ask to join (or join directly, if anyone with the link may).'),
+      instructor ? actionButton('Create a join link', set({ enabled: true }, 'Join link created. Share it with your students.'), { kind: 'primary', status })
+        : h('p', { class: 'muted' }, 'The instructor has not created one yet.'));
+  }
+  const url = `${location.origin}/console/join/${enc(join.code)}`;
+  const copy = h('button', { type: 'button', onclick: async (e) => {
+    try { await navigator.clipboard.writeText(url); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select and copy the link'; }
+  } }, 'Copy');
+  return h('div', { class: 'box' },
+    h('p', {}, h('strong', {}, 'Join link'), join.enabled ? ` · ${c.enrollment_mode === 'open' ? 'students join directly' : 'you approve each request'}` : ' · turned off',
+      !join.enabled && [' ', badge('Off', 'bad')]),
+    join.enabled && h('div', { class: 'inline-form' }, h('code', { class: 'copyable' }, url), copy),
+    instructor && h('div', { class: 'actions' },
+      join.enabled
+        ? actionButton('Turn off', set({ enabled: false }, 'Join link turned off. Nobody can join until you turn it on.'), { confirm: 'Stop new students from joining?', status })
+        : actionButton('Turn on', set({ enabled: true }, 'Join link turned on.'), { kind: 'primary', status }),
+      actionButton('Make a new link', set({ enabled: true, reissue: true }, 'New join link made. The old one no longer works.'),
+        { confirm: 'Make a new link? The old one stops working.', status })));
+}
+
+function addMembers(ctx, ch) {
+  const status = statusLine();
+  const email = field('E-mail', { type: 'email', autocomplete: 'off', placeholder: 'name@iisc.ac.in' });
+  const name = field('Name', { autocomplete: 'off' });
+  const role = field('Role', { tag: 'select', options: [['student', 'Student'], ['ta', 'Teaching assistant'], ['instructor', 'Instructor']] });
+  const add = async () => {
+    const e = email.input.value.trim().toLowerCase();
+    if (!e || !email.input.checkValidity()) throw new Error('Enter a valid e-mail address.');
+    await api(`${apiCourse(ch)}/members/${enc(e)}`, { method: 'PUT', body: { role: role.input.value, status: 'active', name: name.input.value.trim() } });
+    ctx.refresh(`${e} added as ${ROLE[role.input.value].toLowerCase()}.`);
+  };
+  const csv = field('Roster (CSV)', { tag: 'textarea', rows: 5, placeholder: 'name,email,roll_no\nAsha Rao,asha@iisc.ac.in,22-1-001' },
+    'Columns name and email; roll_no is optional. You can also choose a file.');
+  const file = h('input', { type: 'file', accept: '.csv,text/csv', 'aria-label': 'Roster file' });
+  file.addEventListener('change', async () => { if (file.files[0]) csv.input.value = await file.files[0].text(); });
+  const csvRole = field('Add them as', { tag: 'select', options: [['student', 'Students'], ['ta', 'Teaching assistants']] });
+  const importCsv = async () => {
+    if (!csv.input.value.trim()) throw new Error('Paste the roster or choose a file.');
+    const r = await api(`${apiCourse(ch)}/members/import`, { method: 'POST', body: { csv: csv.input.value, role: csvRole.input.value } });
+    const skipped = r.skipped.length ? ` Skipped ${r.skipped.length}: ${r.skipped.slice(0, 5).map((s) => (s.row && s.row.email) || `line ${s.line}`).join(', ')}${r.skipped.length > 5 ? '…' : ''}.` : '';
+    ctx.refresh(`Roster imported: ${r.added.length} added, ${r.unchanged.length} already in the course.${skipped}`);
+  };
+  return [
+    h('h2', {}, 'Add people'),
+    status,
+    h('form', { class: 'inline-form', onsubmit: (e) => e.preventDefault() }, email.el, name.el, role.el,
+      actionButton('Add', add, { kind: 'primary', status })),
+    h('details', { class: 'box' }, h('summary', {}, 'Import a roster'),
+      h('form', { class: 'stack-form', onsubmit: (e) => e.preventDefault() }, csv.el, file, csvRole.el,
+        h('div', { class: 'actions' }, actionButton('Import', importCsv, { kind: 'primary', status })))),
+  ];
+}
+
+// ------------------------------------------------------------------ settings
+
+function linksText(links) {
+  return links.map((l) => `${l.label} | ${l.url}`).join('\n');
+}
+
+function parseLinks(text) {
+  return text.split('\n').map((s) => s.trim()).filter(Boolean).map((line) => {
+    const bar = line.lastIndexOf('|');
+    if (bar >= 0) return { label: line.slice(0, bar).trim(), url: line.slice(bar + 1).trim() };
+    const sp = line.lastIndexOf(' ');
+    return sp > 0 ? { label: line.slice(0, sp).trim(), url: line.slice(sp + 1) } : { label: line, url: line };
+  });
+}
+
+async function settingsView(ctx, c) {
+  const ch = c.course_handle;
+  const status = statusLine();
+  const name = field('Course name', { required: true, maxlength: 200, value: c.course_name });
+  const topics = field('Topics', { tag: 'textarea', rows: 3, value: c.course_topics || '' }, 'The tutor uses these to stay on the subject.');
+  const desc = field('Description', { tag: 'textarea', rows: 10, maxlength: 20000, value: c.description },
+    'Shown at the top of the course page, in markdown: # headings, **bold**, lists, [links](https://…).');
+  const links = field('Links', { tag: 'textarea', rows: 4, value: linksText(c.links), placeholder: 'Syllabus | https://…\nGitHub Classroom | https://classroom.github.com/…' },
+    'One per line: a label, a bar, then the address.');
+  const mode = field('Who can join', { tag: 'select', value: c.enrollment_mode,
+    options: Object.entries(MODE).map(([k, v]) => [k, v === MODE.approval ? 'Students ask; the instructor approves' : v]) });
+  const tutor = h('input', { type: 'checkbox', id: 'set-tutor', checked: c.isactive_tutor !== false });
+  const assess = h('input', { type: 'checkbox', id: 'set-assess', checked: c.assessment_enabled !== false });
+  const save = async () => {
+    await api(apiCourse(ch), { method: 'PATCH', body: {
+      course_name: name.input.value, course_topics: topics.input.value, description: desc.input.value,
+      links: parseLinks(links.input.value), enrollment_mode: mode.input.value,
+      isactive_tutor: tutor.checked, assessment_enabled: assess.checked } });
+    ctx.refresh('Settings saved.');
+  };
+  const out = [status,
+    h('form', { class: 'stack-form', onsubmit: (e) => e.preventDefault() },
+      name.el, topics.el, desc.el, links.el, mode.el,
+      h('label', { class: 'check' }, tutor, ' The tutor answers students'),
+      h('label', { class: 'check' }, assess, " Keep progress notes on each student's conversations (staff only)"),
+      h('div', { class: 'actions' }, actionButton('Save settings', save, { kind: 'primary', status })))];
+
+  const lti = await api(`${apiCourse(ch)}/lti`).catch(() => null);
+  if (lti && lti.contexts.length) {
+    out.push(h('h2', {}, 'LMS'), table([
+      { label: 'LMS course', cell: (x) => [x.context_title || x.context_key, h('div', { class: 'muted small' }, x.lms || '')] },
+      { label: 'Roster', cell: (x) => (x.roster_service ? badge('Yes', 'ok') : badge('No')) },
+      { label: 'Grades', cell: (x) => (x.grade_service ? badge('Yes', 'ok') : badge('No')) },
+      { label: 'Check', cell: (x) => (x.check ? Object.entries(x.check).map(([k, v]) => h('div', { class: 'small' }, `${k}: ${v}`)) : '—') },
+    ], lti.contexts), h('div', { class: 'actions' }, actionButton('Check the connection', async () => {
+      const r = await api(`${apiCourse(ch)}/lti?check=true`);
+      status.show(r.contexts.map((x) => `${x.context_title || x.context_key}: ${Object.entries(x.check || {}).map(([k, v]) => `${k} ${v}`).join(', ')}`).join(' · '));
+    }, { status })));
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ one assignment
+
+const A_TABS = [['submissions', 'Submissions'], ['conversations', 'Conversations'], ['questions', 'Questions']];
+
+export async function assignmentPage(ctx, ch, aid, tab) {
+  const c = await loadCourse(ctx, ch);
+  if (!c || c.pending || !isStaff(c.your_role)) return null;
+  let a;
+  try {
+    a = await api(`${apiCourse(ch)}/assignments/${enc(aid)}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+  tab = tab || 'submissions';
+  const entry = A_TABS.find(([k]) => k === tab);
+  if (!entry) return null;
+  const here = `${coursePath(ch)}/assignments/${enc(aid)}`;
+  ctx.setCrumbs([[c.course_name, coursePath(ch)], ['Assignments', `${coursePath(ch)}/assignments`], [a.title || aid, null]]);
+  const view = { submissions: submissionsView, conversations: conversationsView, questions: questionsView }[tab];
+  return [
+    h('h1', {}, a.title || aid, ' ', badge(...(STATUS[a.status] || [a.status]))),
+    h('p', { class: 'muted' }, `${aid} · ${a.num_questions} questions · ${fmt.int(a.total_points)} points · version ${a.version}`),
+    tabs(A_TABS.map(([k, l]) => [l, k === 'submissions' ? here : `${here}/${k}`, k === tab])),
+    await view(ctx, c, a),
+  ];
+}
+
+async function submissionsView(ctx, c, a) {
+  const ch = c.course_handle;
+  const aid = a.assignment_id;
+  const instructor = c.your_role === 'instructor';
+  const base = `${apiCourse(ch)}/assignments/${enc(aid)}`;
+  const [{ submissions }, { members }] = await Promise.all([api(`${base}/submissions`), api(`${apiCourse(ch)}/members?status=active`)]);
+  const students = members.filter((m) => m.role === 'student');
+  const names = Object.fromEntries(members.map((m) => [m.email, m.name]));
+  const graded = submissions.filter((s) => s.total !== undefined);
+  const released = graded.filter((s) => s.released);
+  const status = statusLine();
+  const log = h('pre', { class: 'log', hidden: true, 'aria-live': 'polite' });
+
+  const run = (regrade) => async () => {
+    log.hidden = false;
+    log.textContent = '';
+    let done = null;
+    await apiStream(`${base}/grade`, { regrade }, (ev) => {
+      if (ev.type === 'progress') log.textContent += `${ev.message}\n`;
+      if (ev.type === 'done') done = ev;
+    });
+    const n = done ? done.graded.length : 0;
+    const errs = done ? done.graded.filter((g) => g.errors.length).length : 0;
+    ctx.refresh(`Grading finished: ${n} graded${errs ? `, ${errs} with errors (regrade them)` : ''}. Grades are not released yet.`);
+  };
+  const release = (on) => async () => {
+    const r = await api(`${base}/grades/release`, { method: 'POST', body: { release: on } });
+    const n = (r.released || r.withdrawn || []).length;
+    const lms = r.lms ? (r.lms.error ? ` The LMS did not take them: ${r.lms.error}` : ' Sent to the LMS.') : '';
+    ctx.refresh(on ? `${n} grades released to students.${lms}` : `${n} grades withdrawn.${lms}`);
+  };
+
+  const ungraded = submissions.length - graded.length;
+  return [
+    h('p', {}, `${submissions.length} of ${plural(students.length, 'student')} submitted · ${graded.length} graded · ${released.length} released`),
+    status,
+    h('div', { class: 'actions' },
+      actionButton(ungraded ? `Grade ${ungraded} new submission${ungraded > 1 ? 's' : ''}` : 'Grade new submissions', run(false),
+        { kind: 'primary', status }),
+      graded.length > 0 && actionButton('Regrade all', run(true), { confirm: `Grade all ${submissions.length} again? This replaces the current grades.`, status }),
+      instructor && graded.length > released.length && actionButton('Release grades', release(true),
+        { kind: 'primary', confirm: `Show ${graded.length - released.length} grades to students?`, status }),
+      instructor && released.length > 0 && actionButton('Withdraw grades', release(false), { confirm: 'Hide the released grades from students?', status }),
+      instructor && c.enrollment_mode === 'lti' && actionButton('Resend grades to the LMS', async () => {
+        const r = await api(`${base}/grades/lms-sync`, { method: 'POST' });
+        status.show(`LMS: ${JSON.stringify(r)}`);
+      }, { status })),
+    log,
+    table([
+      { label: 'Student', cell: (s) => [link(`${coursePath(ch)}/assignments/${enc(aid)}/submissions/${enc(s.student)}`, names[s.student] || s.student),
+        names[s.student] && h('div', { class: 'muted small' }, s.student)] },
+      { label: 'Attempt', cell: (s) => s.attempt, cls: 'num' },
+      { label: 'Submitted', cell: (s) => when(s.submitted_at) },
+      { label: 'Grade', cell: (s) => (s.total === undefined ? (s.status === 'grading_error' ? badge('Error', 'bad') : '—') : `${fmt.int(s.total)} / ${fmt.int(s.max)}`), cls: 'num' },
+      { label: 'Released', cell: (s) => (s.total === undefined ? '' : s.released ? badge('Released', 'ok') : badge('Not yet', 'pending')) },
+    ], submissions, { empty: 'No submissions yet.', rowAttrs: (s) => ({ 'data-student': s.student }) }),
+  ];
+}
+
+async function conversationsView(ctx, c, a) {
+  const ch = c.course_handle;
+  const { threads } = await api(`${apiCourse(ch)}/assignments/${enc(a.assignment_id)}/threads`);
+  const used = threads.filter((t) => t.turn_count > 0);
+  return [
+    h('p', {}, `${plural(new Set(used.map((t) => t.student)).size, 'student')} talked to the tutor in ${plural(used.length, 'conversation')}.`),
+    table([
+      { label: 'Student', cell: (t) => link(`${coursePath(ch)}/threads/${enc(t.thread_id)}`, t.student) },
+      { label: 'Question', cell: (t) => t.question_id || 'General' },
+      { label: 'Messages', cell: (t) => t.turn_count, cls: 'num' },
+      { label: 'Last', cell: (t) => when(t.last_turn_at) },
+    ], used.sort((x, y) => String(y.last_turn_at).localeCompare(String(x.last_turn_at))), { empty: 'No conversations yet.' }),
+  ];
+}
+
+async function questionsView(ctx, c, a) {
+  const ch = c.course_handle;
+  const instructor = c.your_role === 'instructor';
+  const base = `${apiCourse(ch)}/assignments/${enc(a.assignment_id)}`;
+  const status = statusLine();
+  const qs = a.assignment.questions;
+  return [
+    status,
+    h('div', { class: 'actions' },
+      h('a', { class: 'button', href: `/v2${base}/notebook`, download: `${a.assignment_id}.ipynb` }, "Download the students' notebook"),
+      instructor && actionButton(a.allow_agents ? "Stop allowing students' agents" : "Allow students' agents", async () => {
+        await api(base, { method: 'PATCH', body: { allow_agents: !a.allow_agents } });
+        ctx.refresh(a.allow_agents ? "Students' own agents are no longer allowed." : "Students' own agents are allowed.");
+      }, { status })),
+    h('p', { class: 'muted' }, a.allow_agents ? "Students may use their own AI agents (through MCP) on this assignment." : "Students' own AI agents are not allowed on this assignment."),
+    a.assignment.preamble && prose(a.assignment.preamble),
+    qs.map((q) => h('section', { class: 'box question', 'data-question': q.id },
+      h('h3', {}, `${q.id} · ${fmt.int(q.points)} point${q.points === 1 ? '' : 's'}`, q.kind === 'code' ? ' · code' : ''),
+      q.context && prose(q.context),
+      prose(q.prompt),
+      (q.response || (q.rubric || []).length || (q.tests || []).length) && h('details', {}, h('summary', {}, 'Solution and rubric (staff only)'),
+        q.response && h('pre', {}, q.response),
+        (q.rubric || []).length && h('ul', {}, q.rubric.map((r) => h('li', {}, `${r.percent}%: ${r.text}`))),
+        (q.tests || []).length && h('pre', {}, q.tests.join('\n\n'))))),
+  ];
+}
+
+// ------------------------------------------------------------------ one submission, one conversation
+
+export async function submissionPage(ctx, ch, aid, student) {
+  const c = await loadCourse(ctx, ch);
+  if (!c || c.pending || !isStaff(c.your_role)) return null;
+  const base = `${apiCourse(ch)}/assignments/${enc(aid)}`;
+  let s;
+  let a;
+  try {
+    [s, a] = await Promise.all([api(`${base}/submissions/${enc(student)}`), api(base)]);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+  ctx.setCrumbs([[c.course_name, coursePath(ch)], [a.title || aid, `${coursePath(ch)}/assignments/${enc(aid)}`], [student, null]]);
+  const g = s.grade;
+  return [
+    h('h1', {}, student),
+    h('p', { class: 'muted' }, `Attempt ${s.attempt} · submitted ${when(s.submitted_at)}`,
+      g ? ` · ${fmt.int(g.total)} / ${fmt.int(g.max)} · ${g.released ? 'released' : 'not released'}` : ' · not graded'),
+    a.assignment.questions.map((q) => {
+      const r = (s.responses || {})[q.id] || {};
+      const gq = g && g.questions[q.id];
+      return h('section', { class: 'box question', 'data-question': q.id },
+        h('h3', {}, q.id, gq ? ` · ${fmt.int(gq.marks)} / ${fmt.int(gq.max)}` : ''),
+        r.text ? h('pre', {}, r.text) : h('p', { class: 'muted' }, 'No answer.'),
+        r.outputs_text && [h('div', { class: 'muted small' }, 'Output'), h('pre', {}, r.outputs_text)],
+        r.outputs_error && [h('div', { class: 'muted small' }, 'Error'), h('pre', {}, r.outputs_error)],
+        gq && gq.feedback && [h('div', { class: 'muted small' }, 'Feedback'), prose(gq.feedback)],
+        gq && gq.error && h('p', { class: 'error' }, `Grading error: ${gq.error}`));
+    }),
+  ];
+}
+
+export async function threadPage(ctx, ch, tid) {
+  const c = await loadCourse(ctx, ch);
+  if (!c || c.pending || !isStaff(c.your_role)) return null;
+  let t;
+  try {
+    t = await api(`/threads/${enc(tid)}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+  if (t.course_handle !== ch) return null;
+  const aPath = `${coursePath(ch)}/assignments/${enc(t.assignment_id)}`;
+  ctx.setCrumbs([[c.course_name, coursePath(ch)], [t.assignment_id, `${aPath}/conversations`], [t.student, null]]);
+  return [
+    h('h1', {}, t.student),
+    h('p', { class: 'muted' }, `${t.assignment_id} · ${t.question_id ? `question ${t.question_id}` : 'general'} · ${t.turn_count} messages`),
+    t.turns.length ? h('div', { class: 'thread' }, t.turns.map((turn) => h('div', { class: `turn ${turn.role}` },
+      h('div', { class: 'muted small' }, turn.role === 'student' ? 'Student' : 'Tutor', ' · ', when(turn.created_at),
+        turn.model ? ` · ${turn.model}` : ''),
+      turn.role === 'student' ? h('p', { class: 'pre-wrap' }, turn.text) : prose(turn.text),
+      (turn.attachments || []).length > 0 && h('div', { class: 'muted small' }, `Attached: ${turn.attachments.map((x) => x.name || x.kind).join(', ')}`),
+      turn.assessment && h('details', {}, h('summary', {}, 'Progress note'), h('pre', {}, typeof turn.assessment === 'string' ? turn.assessment : JSON.stringify(turn.assessment, null, 2))))))
+      : h('p', { class: 'muted' }, 'No messages yet.'),
+  ];
+}
