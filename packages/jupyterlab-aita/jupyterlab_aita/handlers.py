@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 
 import httpx
 import tornado
 from aita import auth
+from aita.api import Client
 from aita.errors import AitaError
 from aita.schedule import note as schedule_note
 from aita.session import Session, Target, target_from
@@ -113,6 +115,12 @@ class BaseHandler(APIHandler):
         assignment = meta.get("assignment_id") or meta.get("assignment") or t.get("assignment")
         return target_from(None, server or None, course or None, assignment or None)
 
+    def server_of(self, b: dict) -> str:
+        """The AI-TA server: given outright (author mode), else the target's."""
+        if b.get("server"):
+            return str(b["server"]).strip().rstrip("/")
+        return self.target(b).server
+
     def fail(self, e: AitaError) -> None:
         status = e.status if 400 <= e.status < 500 else 502
         if e.status == 0:
@@ -132,7 +140,7 @@ class BaseHandler(APIHandler):
 
     def _drop_token(self) -> None:
         try:
-            self.state.signed_out(self.target(self.body()).server)
+            self.state.signed_out(self.server_of(self.body()))
         except AitaError:
             pass
 
@@ -150,12 +158,21 @@ def _handles(fn):
 
 class StatusHandler(BaseHandler):
     """POST {target, metadata} -> {target, signed_in, user}. Resolves the
-    target and says whether a valid token is cached for its server."""
+    target and says whether a valid token is cached for its server. A
+    notebook that names no course or assignment (and no settings fill them
+    in) gets ``target: null`` and the reason in ``missing``: the panel then
+    offers author mode."""
 
     @tornado.web.authenticated
     @_handles
     async def post(self):
-        t = self.target(self.body())
+        try:
+            t = self.target(self.body())
+        except AitaError as e:
+            if e.status != 0:
+                raise
+            self.finish(json.dumps({"target": None, "signed_in": False, "user": "", "missing": str(e)}))
+            return
         s = self.state.session(t)
         user = ""
         if s.signed_in:
@@ -168,61 +185,62 @@ class StatusHandler(BaseHandler):
 
 
 class SignInHandler(BaseHandler):
-    """POST {target, metadata, action}: ``start`` begins the device flow and
-    returns the link and code; ``poll`` checks it once (``pending`` until the
-    user approves); ``key`` redeems an LMS connect key; ``cancel`` forgets
-    the flow; ``signout`` forgets the token."""
+    """POST {target, metadata, action} (or {server, action} in author mode):
+    ``start`` begins the device flow and returns the link and code; ``poll``
+    checks it once (``pending`` until the user approves); ``key`` redeems a
+    connect key; ``cancel`` forgets the flow; ``signout`` forgets the token."""
 
     @tornado.web.authenticated
     @_handles
     async def post(self):
         b = self.body()
-        t = self.target(b)
+        server = self.server_of(b)
+        if not server:
+            raise AitaError(400, "Give the AI-TA server's address first.")
         action = b.get("action")
         if action == "start":
-            flow = await asyncio.to_thread(auth.start_device_flow, t.server, f"aita-client ({CLIENT_KIND})",
+            flow = await asyncio.to_thread(auth.start_device_flow, server, f"aita-client ({CLIENT_KIND})",
                                            self.state.http)
-            self.state.flows[t.server] = flow
+            self.state.flows[server] = flow
             self.finish(json.dumps({"verification_uri_complete": flow.verification_uri_complete,
                                     "user_code": flow.user_code, "interval": flow.interval}))
         elif action == "poll":
-            flow = self.state.flows.get(t.server)
+            flow = self.state.flows.get(server)
             if flow is None:
                 raise AitaError(400, "No sign-in in progress. Start again.")
             if time.time() > flow.expires_at:
-                self.state.flows.pop(t.server, None)
+                self.state.flows.pop(server, None)
                 raise AitaError(400, "The sign-in code expired. Start again.")
             try:
                 tok = await asyncio.to_thread(flow.poll_once)
             except AitaError:
-                self.state.flows.pop(t.server, None)
+                self.state.flows.pop(server, None)
                 raise
             if tok is None:
                 self.finish(json.dumps({"pending": True, "interval": flow.interval}))
                 return
-            self.state.flows.pop(t.server, None)
-            self._use(t, tok)
+            self.state.flows.pop(server, None)
+            self._use(server, tok)
             self.finish(json.dumps({"pending": False, "user": tok.email}))
         elif action == "key":
-            tok = await asyncio.to_thread(auth.redeem_connect_key, t.server, str(b.get("key") or ""),
+            tok = await asyncio.to_thread(auth.redeem_connect_key, server, str(b.get("key") or ""),
                                           self.state.http)
-            self._use(t, tok)
+            self._use(server, tok)
             self.finish(json.dumps({"user": tok.email}))
         elif action == "cancel":
-            self.state.flows.pop(t.server, None)
+            self.state.flows.pop(server, None)
             self.finish("{}")
         elif action == "signout":
-            self.state.flows.pop(t.server, None)
-            self.state.signed_out(t.server)
+            self.state.flows.pop(server, None)
+            self.state.signed_out(server)
             self.finish("{}")
         else:
             raise AitaError(400, f"Unknown action {action!r}.")
 
-    def _use(self, t: Target, tok: auth.Token) -> None:
+    def _use(self, server: str, tok: auth.Token) -> None:
         for (srv, _c, _a), s in self.state.sessions.items():
-            if srv == t.server:
+            if srv == server:
                 s.use_token(tok)
-        self.state.session(t).use_token(tok)
 
 
 class AssignmentHandler(BaseHandler):
@@ -334,6 +352,102 @@ class GradeHandler(BaseHandler):
         self.finish(json.dumps({"submission": sub}, default=str))
 
 
+# ---------------------------------------------------------------------------
+# Author mode (instructors): the notebook is their own source notebook
+# ---------------------------------------------------------------------------
+
+AUTHOR_KEY = "aita_author"   # metadata.aita_author = {server, course_handle, assignment_id}
+
+
+class AuthorBase(BaseHandler):
+    def client(self, server: str) -> Client:
+        tok = auth.load_token(server)
+        if tok is None:
+            raise AitaError(401, "Sign in first.")
+        return Client(server, tok.access_token, http=self.state.http)
+
+    async def author_call(self, server: str, fn, *args, **kw):
+        try:
+            return await asyncio.to_thread(fn, *args, **kw)
+        except AitaError as e:
+            if e.status == 401:
+                self.state.signed_out(server)
+            raise
+
+
+class AuthorStatusHandler(AuthorBase):
+    """POST {server?, metadata_author?, target?} -> {server, servers, signed_in, user, courses}.
+
+    The server comes from the request, the notebook's ``aita_author`` link,
+    the panel settings, ``AITA_SERVER``, or the last server signed in to.
+    ``courses`` are the ones the user teaches (instructor)."""
+
+    @tornado.web.authenticated
+    @_handles
+    async def post(self):
+        b = self.body()
+        cached = auth.cached_servers()
+        server = (b.get("server") or (b.get("metadata_author") or {}).get("server")
+                  or (b.get("target") or {}).get("server") or os.environ.get("AITA_SERVER")
+                  or (cached[0] if cached else "") or "")
+        server = str(server).strip().rstrip("/")
+        out = {"server": server, "servers": cached, "signed_in": False, "user": "", "courses": []}
+        if server and auth.load_token(server) is not None:
+            try:
+                me = await self.author_call(server, self.client(server).me)
+            except AitaError as e:
+                if e.status != 401:
+                    raise
+            else:
+                out.update(signed_in=True, user=me.get("email", ""), courses=[
+                    {"course_handle": c["course_handle"], "course_name": c.get("course_name") or c["course_handle"]}
+                    for c in me.get("courses", []) if c.get("role") == "instructor" and c.get("status") == "active"])
+        self.finish(json.dumps(out))
+
+
+class AuthorHandler(AuthorBase):
+    """POST {server, course, action, notebook, ...}: ``check``, ``preview``,
+    ``upload`` (assignment_id, title, kind, publish, open_at, due_at) and
+    ``assist`` (task, cell_index, instruction)."""
+
+    @tornado.web.authenticated
+    @_handles
+    async def post(self):
+        b = self.body()
+        server, ch, action = str(b.get("server") or "").rstrip("/"), str(b.get("course") or ""), b.get("action")
+        if not server or not ch:
+            raise AitaError(400, "Choose the AI-TA server and the course first.")
+        nb = b.get("notebook")
+        if not isinstance(nb, dict):
+            raise AitaError(400, "No notebook.")
+        nb = unwrap(nb)
+        c = self.client(server)
+        if action == "check":
+            out = await self.author_call(server, c.author_check, ch, _trimmed(nb), b.get("assignment_id") or None)
+        elif action == "preview":
+            out = await self.author_call(server, c.author_preview, ch, nb)
+        elif action == "assist":
+            body = {"task": b.get("task"), "notebook": _trimmed(nb), "cell_index": b.get("cell_index"),
+                    "instruction": str(b.get("instruction") or "")}
+            out = await self.author_call(server, c.author_assist, ch, body)
+        elif action == "upload":
+            aid = str(b.get("assignment_id") or "").strip()
+            if not aid:
+                raise AitaError(400, "Give the assignment an id.")
+            out = await self.author_call(server, c.upload, ch, {
+                "assignment_id": aid, "notebook": nb, "title": (b.get("title") or None),
+                "publish": bool(b.get("publish")), "kind": b.get("kind") or None})
+            dates = {k: b[k] for k in ("open_at", "due_at") if b.get(k)}
+            if dates:
+                try:
+                    out["dates"] = await self.author_call(server, c.update_assignment, ch, aid, dates)
+                except AitaError as e:
+                    out["dates_error"] = str(e)
+        else:
+            raise AitaError(400, f"Unknown action {action!r}.")
+        self.finish(json.dumps(out, default=str))
+
+
 def _trimmed(nb) -> dict | None:
     if not isinstance(nb, dict):
         return None
@@ -350,6 +464,8 @@ ROUTES = [
     ("ask", AskHandler),
     ("submit", SubmitHandler),
     ("grade", GradeHandler),
+    ("author/status", AuthorStatusHandler),
+    ("author", AuthorHandler),
 ]
 
 

@@ -15,6 +15,9 @@ import { ISettingRegistry } from '@jupyterlab/settingregistry';
 import { Widget } from '@lumino/widgets';
 
 import { AitaError, api, Question, Scope, Submission, Turn } from './api';
+import { AUTHOR_KEY, AuthorView } from './author';
+import { AuthorLink } from './authoring';
+import { el } from './dom';
 import {
   CellStamp,
   conversationFor,
@@ -27,31 +30,13 @@ import {
   targetKey
 } from './notebook';
 
-type View = 'none' | 'message' | 'signin' | 'waiting' | 'ready';
+type View = 'none' | 'message' | 'signin' | 'waiting' | 'ready' | 'server' | 'author';
+
+/** Opens a notebook file in the main area (the student preview). */
+export type OpenNotebook = (path: string, content: object) => Promise<void>;
 
 const STREAM_RENDER_MS = 120;
 const FOLLOW_MS = 250;
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  attrs: Record<string, string> = {},
-  ...children: Array<Node | string | null>
-): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === 'class') {
-      e.className = v;
-    } else {
-      e.setAttribute(k, v);
-    }
-  }
-  for (const c of children) {
-    if (c !== null) {
-      e.append(c);
-    }
-  }
-  return e;
-}
 
 export class TutorPanel extends Widget {
   private nb: NotebookPanel | null = null;
@@ -59,6 +44,8 @@ export class TutorPanel extends Widget {
   private scope: Scope | null = null;
   private target: Target | null = null;
   private view: View = 'none';
+  private mode: 'tutor' | 'author' = 'tutor';
+  private author: AuthorView;
   private user = '';
   private questions: Question[] = [];
   private selected = GENERAL;
@@ -94,12 +81,22 @@ export class TutorPanel extends Widget {
   private askBtn = el('button', { class: 'jp-mod-styled jp-mod-accept aita-ask' }, 'Ask');
   private submitBtn = el('button', { class: 'jp-mod-styled aita-submit' }, 'Submit');
   private gradeEl = el('div', { class: 'aita-grade' });
+  private serverEl = el('div', { class: 'aita-server' });
 
   constructor(
     private rendermime: IRenderMimeRegistry,
-    private settings: ISettingRegistry.ISettings | null
+    private settings: ISettingRegistry.ISettings | null,
+    openNotebook: OpenNotebook = async () => {
+      throw new AitaError(0, 'Opening notebooks is not available here.');
+    }
   ) {
     super();
+    this.author = new AuthorView(rendermime, {
+      openNotebook,
+      setError: s => this.setError(s),
+      setNotice: s => this.setNotice(s),
+      signedOut: () => this.signedOut()
+    });
     this.id = 'aita-panel';
     this.addClass('aita-panel');
     this.title.caption = 'AI-TA tutor';
@@ -130,7 +127,9 @@ export class TutorPanel extends Widget {
       this.messageEl,
       this.errorEl,
       this.signinEl,
+      this.serverEl,
       this.chatEl,
+      this.author.node,
       this.noticeEl
     );
     this.render();
@@ -189,11 +188,31 @@ export class TutorPanel extends Widget {
     }
     nb.model?.contentChanged.connect(this.onContent, this);
     const metadata = ((nb.model?.getMetadata('aita') as NotebookStamp) ?? {}) as NotebookStamp;
+    const link = nb.model?.getMetadata(AUTHOR_KEY) as AuthorLink | undefined;
     this.scope = { metadata, target: this.settingsTarget() };
+    this.mode = 'tutor';
+    if (metadata.preview) {
+      this.view = 'message';
+      this.messageEl.textContent =
+        'A preview of what students get from AI-TA, made from your notebook. It is not uploaded; close it when you are done.';
+      this.render();
+      return;
+    }
+    if (link) {
+      await this.enterAuthor(gen, link.server);  // an instructor notebook, uploaded before
+      return;
+    }
     try {
       const st = await api.status(this.scope);
       if (gen !== this.gen) {
         return;
+      }
+      if (!st.target) {
+        if (!this.stamped()) {
+          await this.enterAuthor(gen); // not from AI-TA: perhaps the instructor's own notebook
+          return;
+        }
+        throw new AitaError(0, st.missing || 'This notebook does not say which assignment it is.');
       }
       this.target = st.target;
       this.user = st.user;
@@ -213,7 +232,87 @@ export class TutorPanel extends Widget {
     }
   }
 
+  private stamped(): boolean {
+    const model = this.nb?.model;
+    if (!model) {
+      return false;
+    }
+    const stamps: Array<CellStamp | undefined> = [];
+    for (let i = 0; i < model.cells.length; i++) {
+      stamps.push(model.cells.get(i).getMetadata('aita') as CellStamp | undefined);
+    }
+    return isStamped(stamps);
+  }
+
+  // -- author mode (instructors) -----------------------------------------------------
+
+  /** Find the server and sign-in for an instructor notebook, then show author mode. */
+  private async enterAuthor(gen: number, server?: string): Promise<void> {
+    this.mode = 'author';
+    const link = (this.nb?.model?.getMetadata(AUTHOR_KEY) as AuthorLink | undefined) ?? null;
+    try {
+      const st = await api.authorStatus({
+        server: server || this.scope?.server || undefined, metadata_author: link, target: this.settingsTarget()
+      });
+      if (gen !== this.gen) {
+        return;
+      }
+      this.scope = { ...this.scope!, server: st.server };
+      this.user = st.user;
+      if (!st.server) {
+        this.view = 'server';
+        this.renderServer();
+      } else if (!st.signed_in) {
+        this.view = 'signin';
+      } else if (!st.courses.length) {
+        this.view = 'message';
+        this.messageEl.textContent =
+          `This notebook was not downloaded from AI-TA, and you don't teach a course on ${st.server}. ` +
+          'Students: download the assignment notebook from your course page and open that one.';
+      } else {
+        this.view = 'author';
+        this.author.load(this.nb!, st);
+      }
+      this.render();
+    } catch (e) {
+      if (gen === this.gen) {
+        this.view = 'message';
+        this.messageEl.textContent = e instanceof AitaError ? e.message : String(e);
+        this.render();
+      }
+    }
+  }
+
+  private renderServer(): void {
+    const input = el('input', { type: 'url', class: 'aita-url', placeholder: 'https://ai-ta.example.org' });
+    const go = el('button', { class: 'jp-mod-styled jp-mod-accept' }, 'Continue');
+    const submit = () => {
+      const v = input.value.trim().replace(/\/+$/, '');
+      if (!/^https?:\/\/\S+$/.test(v)) {
+        this.setError('Give the address of the AI-TA server, starting with https://');
+        return;
+      }
+      this.setError('');
+      void this.enterAuthor(this.gen, v);
+    };
+    input.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        submit();
+      }
+    });
+    go.onclick = submit;
+    this.serverEl.replaceChildren(
+      el('p', {}, 'This notebook was not downloaded from AI-TA. Instructors: give your AI-TA server to check, preview and upload it as an assignment. Students: open the notebook you downloaded from your course page instead.'),
+      el('div', { class: 'aita-row' }, input, go)
+    );
+  }
+
   private async afterSignIn(gen: number): Promise<void> {
+    if (this.mode === 'author') {
+      await this.enterAuthor(gen, this.scope?.server);
+      return;
+    }
     const scope = this.scope!;
     const [status, a] = await Promise.all([api.status(scope), api.assignment(scope)]);
     if (gen !== this.gen) {
@@ -270,6 +369,10 @@ export class TutorPanel extends Widget {
   }
 
   private onActiveCell(): void {
+    if (this.mode === 'author') {
+      this.author.updateScope();
+      return;
+    }
     window.clearTimeout(this.followTimer);
     this.followTimer = window.setTimeout(() => void this.followCell(), FOLLOW_MS);
   }
@@ -529,6 +632,8 @@ export class TutorPanel extends Widget {
     if (v === 'none') {
       this.titleEl.textContent = 'AI-TA';
       this.messageEl.textContent = 'Open a notebook from your course to talk to the tutor.';
+    } else if (this.mode === 'author') {
+      this.titleEl.textContent = 'AI-TA · author';
     } else if (v !== 'ready' && this.target) {
       this.titleEl.textContent = `AI-TA · ${this.target.course} · ${this.target.assignment}`;
     } else if (v !== 'ready') {
@@ -538,11 +643,13 @@ export class TutorPanel extends Widget {
     this.scheduleEl.hidden = v !== 'ready' || !this.scheduleEl.textContent;
     this.signinEl.hidden = !(v === 'signin' || v === 'waiting');
     this.chatEl.hidden = v !== 'ready';
+    this.serverEl.hidden = v !== 'server';
+    this.author.node.hidden = v !== 'author';
     if (v === 'signin') {
       this.renderSignIn();
     }
     this.userEl.replaceChildren();
-    if (this.user && v === 'ready') {
+    if (this.user && (v === 'ready' || v === 'author')) {
       const out = el('button', { class: 'aita-linkbtn' }, 'sign out');
       out.onclick = () => void this.signOut();
       this.userEl.append(this.user, ' ', out);
@@ -580,7 +687,9 @@ export class TutorPanel extends Widget {
     const connect = el('button', { class: 'jp-mod-styled' }, 'Connect');
     connect.onclick = () => void this.connectKey(key.value);
     this.signinEl.append(
-      el('p', {}, 'Sign in to ask the tutor and to submit.'),
+      el('p', {}, this.mode === 'author'
+        ? `Sign in to ${this.scope?.server ?? 'AI-TA'} to check, preview and upload this notebook.`
+        : 'Sign in to ask the tutor and to submit.'),
       go,
       el('div', { class: 'aita-row' }, key, connect)
     );
@@ -707,6 +816,7 @@ export class TutorPanel extends Widget {
   }
 
   dispose(): void {
+    this.author.dispose();
     this.stopSignIn();
     window.clearTimeout(this.followTimer);
     window.clearTimeout(this.streamTimer);

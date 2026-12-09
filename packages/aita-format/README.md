@@ -1,6 +1,6 @@
 # aita-format
 
-Reads notebook assignments written in **nbgrader** (cell metadata, schema v3), **Otter-Grader** (`# BEGIN QUESTION` cells) and the **legacy AI-TA** markers (`**Q1** (2)`, `##Ans`, `##40%`, `**Chat**`) into one model. Used by the AI-TA server, `aita-client` and the Jupyter AI persona.
+Reads notebook assignments written in **nbgrader** (cell metadata, schema v3), **Otter-Grader** (`# BEGIN QUESTION` cells) and the **legacy AI-TA** markers (`**Q1 (2)**`, `##Ans`, `##40%`, `**Chat**`) into one model. Used by the AI-TA server, `aita-client` and the Jupyter AI persona.
 
 ```python
 import json

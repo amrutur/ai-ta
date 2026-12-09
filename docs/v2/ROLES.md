@@ -108,7 +108,7 @@ TAs can see members, submissions and students' conversations, and can run the gr
 
 ### 4.2 Writing assignments
 
-An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Grader, or AI-TA markers (`**Q1** (marks)` heading, `##Ans` answer cell). Write it in any Jupyter you like, with your solutions and rubric in it.
+An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Grader, or AI-TA markers (a `**Q1 (marks)**` heading, with the marks inside the bold, and an `##Ans` answer cell). Write it in any Jupyter you like, with your solutions and rubric in it.
 
 | Action | Status | How |
 |---|---|---|
@@ -118,8 +118,8 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 | Preview the questions; download the students' notebook | Done | Console: *Assignment → Questions* (solutions and rubrics folded away) |
 | Put it in the LMS course | Done | LMS *Add activity → AI-TA → Select content* (deep linking) |
 | Images, video, audio, LiDAR in the notebook | Done | Kept with the assignment and given to the tutor (ARCHITECTURE §15) |
-| Upload from JupyterLab ("upload as assignment"), preview as a student | Planned (7, step 3) | Instructor mode of the JupyterLab panel |
-| Draft questions and rubrics with AI-TA's help; "check my rubric" | Planned (7, step 3) | The JupyterLab panel first; Colab (`aita-client`) and MCP (7c) later |
+| Upload from JupyterLab ("upload as assignment"), preview as a student | Done (7, step 3) | Author mode of the JupyterLab panel, for a notebook that is not an AI-TA download |
+| Draft questions and rubrics with AI-TA's help; "check my rubric" | Done in JupyterLab (7, step 3) | Drafts are inserted only when accepted; billed as `purpose: authoring`. Colab (`aita-client`) and MCP (7c) later |
 | Mark an assignment as a lab (tutor on), a quiz (tutor off) or practice (not graded); turn the tutor on or off per assignment | Done (8d) | Console: *Kind* at upload, and the assignment's *Settings* tab; `PATCH …/assignments/{aid}` |
 | Adaptive assignments (a graph of items) | Planned (7d) | ARCHITECTURE §16 |
 | Open and due dates, extensions and a late policy (accept, refuse, or a penalty per day with a cut-off) | Done (8d) | Console: the assignment's *Settings* tab; the dates go to the LMS grade column |

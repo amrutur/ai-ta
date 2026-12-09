@@ -158,6 +158,8 @@ def test_token_cache_per_server(tmp_path, monkeypatch):
     assert auth.load_token("https://a.example").access_token == "tok-a"
     assert auth.load_token("https://b.example") is None
     assert oct((tmp_path / "c.json").stat().st_mode)[-3:] == "600"
+    auth.save_token("https://c.example", auth.Token("tok-c", time.time() + 7200))
+    assert auth.cached_servers() == ["https://c.example", "https://a.example"]      # valid ones, newest first
     monkeypatch.setenv("AITA_TOKEN", "from-env")
     assert auth.load_token("https://b.example").access_token == "from-env"
     monkeypatch.delenv("AITA_TOKEN")

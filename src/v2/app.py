@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from v2 import (
     device_auth,
     routes_assignments,
+    routes_authoring,
     routes_blobs,
     routes_courses,
     routes_me,
@@ -36,6 +37,7 @@ def build_router() -> APIRouter:
     router.include_router(routes_threads.router)
     router.include_router(routes_submissions.router)
     router.include_router(routes_projects.router)
+    router.include_router(routes_authoring.router)
     router.include_router(routes_usage.router)
     router.include_router(routes_workspace.router)
     router.include_router(routes_blobs.router)

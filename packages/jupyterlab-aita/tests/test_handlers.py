@@ -49,7 +49,22 @@ class FakeAita:
         if req.headers.get("authorization", "").removeprefix("Bearer ") not in self.valid_tokens:
             return httpx.Response(401, json={"detail": "Token expired."})
         if path == "/v2/me":
-            return httpx.Response(200, json={"email": "s1@x.in"})
+            return httpx.Response(200, json={"email": "s1@x.in", "courses": [
+                {"course_handle": "c1", "course_name": "Robotics", "role": "instructor", "status": "active"},
+                {"course_handle": "c2", "course_name": "Vision", "role": "student", "status": "active"},
+                {"course_handle": "c3", "course_name": "Old", "role": "instructor", "status": "removed"}]})
+        if path.startswith("/v2/courses/c1/authoring/"):
+            task = path.rsplit("/", 1)[1]
+            if task == "preview":
+                return httpx.Response(200, json={"notebook": {"cells": [], "metadata": {"aita": {"preview": True}}}})
+            return httpx.Response(200, json={"task": task, "got": body})
+        if path == "/v2/courses/c1/assignments" and method == "POST":
+            if body["assignment_id"] == "taken":
+                return httpx.Response(409, json={"detail": "'taken' is a project."})
+            return httpx.Response(201, json={"assignment_id": body["assignment_id"], "version": 1, "warnings": []})
+        if path == "/v2/courses/c1/assignments/lab2" and method == "PATCH":
+            self.patched = json.loads(req.content)
+            return httpx.Response(200, json={"due_at": self.patched.get("due_at")})
         if path == "/v2/courses/c1/assignments/hw1":
             return httpx.Response(200, json={"title": "Homework 1", "questions": [
                 {"id": "q1", "points": 2, "prompt": "DOF?"}, {"id": "q2", "points": 3, "prompt": "Jacobian?"}]})
@@ -142,11 +157,10 @@ async def test_settings_fill_in_what_the_notebook_does_not_say(fake, jp_fetch, m
     assert json.loads(r.body)["target"] == {"server": SERVER, "course": "c1", "assignment": "hw9"}
 
 
-async def test_missing_target_is_a_400_with_a_message(fake, jp_fetch):
-    with pytest.raises(HTTPClientError) as e:
-        await jp_fetch("aita", "status", method="POST", body=json.dumps({"metadata": {}}))
-    assert e.value.code == 400
-    assert "not downloaded from AI-TA" in json.loads(e.value.response.body)["message"]
+async def test_missing_target_says_why(fake, jp_fetch):
+    r = json.loads((await jp_fetch("aita", "status", method="POST", body=json.dumps({"metadata": {}}))).body)
+    assert r["target"] is None and r["signed_in"] is False
+    assert "not downloaded from AI-TA" in r["missing"]
 
 
 async def test_device_sign_in_then_status_and_sign_out(fake, post):
@@ -261,3 +275,55 @@ def test_item_map_reads_formats_and_tolerates_others():
     assert items == ["_preamble", "1", "1", "2", "2"]  # legacy question ids are the numbers
     assert item_map({"cells": [{"cell_type": "code", "metadata": {}, "source": "x"}]}) == [None]
     assert item_map({}) == []
+
+
+# -- author mode ------------------------------------------------------------------------
+
+LEGACY = {"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+    {"cell_type": "markdown", "metadata": {}, "source": "**Q1 (2)**\nDOF?"},
+    {"cell_type": "markdown", "metadata": {}, "source": "##Ans\nSix."}]}
+
+
+async def test_author_status_finds_the_server_and_the_courses_taught(fake, jp_fetch, monkeypatch):
+    async def status(**body):
+        return json.loads((await jp_fetch("aita", "author", "status", method="POST", body=json.dumps(body))).body)
+    assert await status() == {"server": "", "servers": [], "signed_in": False, "user": "", "courses": []}
+    monkeypatch.setenv("AITA_SERVER", SERVER + "/")
+    assert (await status())["server"] == SERVER
+    # Sign in with only the server known (an instructor notebook has no course yet).
+    r = await jp_fetch("aita", "signin", method="POST", body=json.dumps({"server": SERVER, "action": "key",
+                                                                           "key": "good-key"}))
+    assert json.loads(r.body) == {"user": "s1@x.in"}
+    monkeypatch.delenv("AITA_SERVER")
+    st = await status()                                    # the last server signed in to
+    assert st["server"] == SERVER and st["servers"] == [SERVER] and st["signed_in"] is True
+    assert st["courses"] == [{"course_handle": "c1", "course_name": "Robotics"}]
+    assert (await status(metadata_author={"server": "https://other.test"}))["signed_in"] is False
+    fake.valid_tokens.clear()
+    assert (await status())["signed_in"] is False
+
+
+async def test_author_actions(fake, jp_fetch):
+    await jp_fetch("aita", "signin", method="POST", body=json.dumps({"server": SERVER, "action": "key", "key": "good-key"}))
+
+    async def act(**body):
+        r = await jp_fetch("aita", "author", method="POST",
+                           body=json.dumps({"server": SERVER, "course": "c1", "notebook": LEGACY, **body}))
+        return json.loads(r.body)
+    chk = await act(action="check", assignment_id="lab2")
+    assert chk["task"] == "check" and chk["got"]["assignment_id"] == "lab2" and chk["got"]["notebook"]["cells"]
+    assert (await act(action="preview"))["notebook"]["metadata"]["aita"]["preview"] is True
+    a = await act(action="assist", task="draft", cell_index=1, instruction="another")
+    assert a["got"] == {"task": "draft", "notebook": a["got"]["notebook"], "cell_index": 1, "instruction": "another"}
+    up = await act(action="upload", assignment_id="lab2", title="Lab 2", kind="quiz", publish=True,
+                   due_at="2027-01-20T18:29:00Z")
+    assert up["version"] == 1 and up["dates"] == {"due_at": "2027-01-20T18:29:00Z"}
+    sent = [b for p, b in fake.sent if p == "/v2/courses/c1/assignments"][-1]
+    assert sent["kind"] == "quiz" and sent["publish"] is True and sent["notebook"]["cells"][0]["source"].startswith("**Q1")
+    assert fake.patched == {"due_at": "2027-01-20T18:29:00Z"}
+    with pytest.raises(HTTPClientError) as e:
+        await act(action="upload", assignment_id="taken")
+    assert e.value.code == 409 and "project" in json.loads(e.value.response.body)["message"]
+    with pytest.raises(HTTPClientError) as e:
+        await jp_fetch("aita", "author", method="POST", body=json.dumps({"server": SERVER, "action": "check"}))
+    assert e.value.code == 400

@@ -57,6 +57,18 @@ def _read_cache() -> dict:
         return {}
 
 
+def cached_servers() -> list[str]:
+    """Servers with a cached token that is still valid, most recently signed in first."""
+    out = []
+    for server, d in _read_cache().items():
+        try:
+            if Token(**{k: d[k] for k in ("access_token", "expires_at") if k in d}).valid:
+                out.append((float(d.get("expires_at") or 0), server))
+        except (TypeError, KeyError, ValueError):
+            continue
+    return [s for _, s in sorted(out, reverse=True)]
+
+
 def load_token(server: str) -> Token | None:
     """A valid cached token for *server*, or ``AITA_TOKEN``; else None."""
     env = os.environ.get("AITA_TOKEN")

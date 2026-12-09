@@ -276,7 +276,7 @@ A JupyterLab 4 front-end extension (TypeScript, prebuilt and installed with `pip
 ┌──────────────────────────────┬─────────────────────────────┐
 │ lab2.ipynb                   │ AI-TA · CP260 · Lab 2       │
 │                              │ [Q3 ▾]  [General]           │
-│ **Q3** (4) Segment the floor │ ─────────────────────────── │
+│ **Q3 (4)** Segment the floor │ ─────────────────────────── │
 │ ##Ans                        │ you: why is my mask empty?  │
 │ ▶ code cell (active)         │ tutor: check the z-axis…    │
 │   output …                   │ you: …                      │
@@ -299,7 +299,26 @@ The server URL and course id come from notebook metadata (`metadata.aita = {serv
 - **The panel** (TypeScript, prebuilt labextension) sits in the right sidebar and follows `INotebookTracker`. For a stamped notebook it maps the active cell to its question from the cell stamps, in the browser; an unstamped cell belongs to the item above it, and the preamble and epilogue go to *General*. Each message and each submission sends the live notebook model (`model.toJSON()`), unsaved edits included. Replies render with JupyterLab's markdown renderer as untrusted content (sanitized, LaTeX typeset), and a streamed reply re-renders about every 120 ms.
 - **A Jupyter server extension** (`jupyterlab_aita`, routes under `<base_url>/aita/`, behind the Jupyter login) makes every AI-TA call through `aita.Session`. The browser therefore never calls the AI-TA server: the server needs no CORS, and JupyterLab shares the token cache, the incremental workspace sync and the output trimming with the Colab panel. The extension also maps nbgrader, Otter and v1 notebooks to questions with the `aita_format` readers (`POST /aita/items`, by cell position, because JupyterLab invents cell ids for older notebooks).
 
-The target is resolved in this order: the notebook's `metadata.aita`, then the panel settings (`jupyterlab-aita:plugin`, which a hub sets in `overrides.json`), then `AITA_SERVER` / `AITA_COURSE` / `AITA_ASSIGNMENT`. Instructor actions and regrade requests are not in the panel yet.
+The target is resolved in this order: the notebook's `metadata.aita`, then the panel settings (`jupyterlab-aita:plugin`, which a hub sets in `overrides.json`), then `AITA_SERVER` / `AITA_COURSE` / `AITA_ASSIGNMENT`. Regrade requests are not in the panel yet (8b).
+
+**As built (phase 7, step 3): author mode, for instructors.**
+- **When it applies.** The panel switches to author mode for a notebook that names no assignment: no `metadata.aita` stamp, and no target from the settings or the environment. Typically this is the instructor's own source notebook.
+  - **Server.** It finds the server in the notebook's `metadata.aita_author` link, the settings, `AITA_SERVER`, or the last server signed in to (`aita.auth.cached_servers`). Otherwise it asks for the address.
+  - **Sign-in.** Sign-in needs only the server (`/aita/signin` with `server`).
+  - **Courses.** The course list comes from `/v2/me`: only the courses where the user is an active instructor.
+  - **Not an instructor.** Someone who teaches no course gets a message telling students to open the notebook downloaded from their course page.
+  - **Preview notebooks.** A student preview (`metadata.aita.preview`) only gets a note saying what it is.
+- **Assignment.** The view offers:
+  - *Check:* how AI-TA reads the notebook (format, questions, points, rubric parts, warnings), and whether the id already exists, in which case an upload replaces it.
+  - *Preview as student:* the released notebook, built exactly as an upload would build it, saved as `<name>-student-preview.ipynb` next to the source and opened.
+  - *Upload*, after a confirmation: course, id (from the file name), title, kind, open and due dates, and publish. The dates are a PATCH after the upload.
+
+  After an upload the notebook gets `metadata.aita_author = {server, course_handle, assignment_id}`, so the next upload needs no choices. The server strips that key from the released notebook and from previews.
+- **Assistant.**
+  - **Draft after this cell:** an instruction, plus the notebook outline with the selected cell marked, goes to the `instructor` model chain. The model returns cells as JSON (`cell_type`, `source`, and `nbgrader` fields when the notebook uses nbgrader), written in the notebook's own format; the system prompt carries a guide per format. The server inserts the draft into a copy of the notebook and parses it, and reports the new questions, warnings, or a parse error. The panel shows the cells rendered and inserts them only on *Insert*. If the notebook changed length meanwhile, they go after the active cell instead.
+  - **Check rubric:** the selected cell's question, or every question when the cell is outside one. The model reviews ambiguities, the model answer, rubric gaps (alternative and partial answers, components an AI grader can't apply) and marks. The server's own findings come first, such as AI-TA-format marks written outside the bold (`**Q2** (3)` counts as 10 marks; it must be `**Q2 (3)**`).
+  - **Billing:** both tasks are billed to the course as `purpose: authoring`, `role: instructor`.
+- **Server routes.** `POST /v2/courses/{ch}/authoring/check|preview|assist` (`src/v2/routes_authoring.py`) are for instructors and store nothing; uploading stays `POST …/assignments`. Through the extension, the panel uses `/aita/author/status` and `/aita/author` (actions check, preview, upload and assist).
 
 ### 8.2 Colab: chat widget in `aita-client` (preserved)
 

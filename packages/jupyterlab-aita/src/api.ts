@@ -7,6 +7,7 @@ import { URLExt } from '@jupyterlab/coreutils';
 import { ServerConnection } from '@jupyterlab/services';
 
 import { readEvents, StreamEvent } from './ndjson';
+import { AuthorLink, Course } from './authoring';
 import { NotebookStamp, Target } from './notebook';
 
 /** An error from AI-TA (or the route); `status` 401 means signed out. */
@@ -23,6 +24,16 @@ export class AitaError extends Error {
 export interface Scope {
   metadata: NotebookStamp;
   target: Partial<Target>;
+  /** Author mode: the AI-TA server alone (an instructor notebook names no course yet). */
+  server?: string;
+}
+
+export interface AuthorStatus {
+  server: string;
+  servers: string[];
+  signed_in: boolean;
+  user: string;
+  courses: Course[];
 }
 
 export interface Question {
@@ -89,7 +100,7 @@ async function call<T>(route: string, body: object): Promise<T> {
 
 export const api = {
   status: (s: Scope) =>
-    call<{ target: Target; signed_in: boolean; user: string }>('status', s),
+    call<{ target: Target | null; signed_in: boolean; user: string; missing?: string }>('status', s),
 
   startSignIn: (s: Scope) =>
     call<{ verification_uri_complete: string; user_code: string; interval: number }>(
@@ -115,6 +126,12 @@ export const api = {
   submit: (s: Scope, notebook: object) =>
     call<{ attempt?: number; blank?: string[] }>('submit', { ...s, notebook }),
   grade: (s: Scope) => call<{ submission: Submission | null }>('grade', s),
+
+  authorStatus: (body: { server?: string; metadata_author?: AuthorLink | null; target?: Partial<Target> }) =>
+    call<AuthorStatus>('author/status', body),
+  /** Author actions: check, preview, upload, assist (see the server extension). */
+  author: <T>(body: { server: string; course: string; action: string; notebook: object; [k: string]: unknown }) =>
+    call<T>('author', body),
 
   /** Ask the tutor; yields the reply's events as they arrive. */
   async *ask(

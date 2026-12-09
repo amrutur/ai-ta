@@ -126,6 +126,7 @@ async def upload_assignment(course_handle: str, body: AssignmentUpload,
     # The student notebook keeps instructor images (as blob references).
     max_img = int(cfg().blobs.publish_max_image_mb * 1024 * 1024 * 4 / 3)  # base64 length
     with_images = trim_notebook(body.notebook, max_image_bytes=max_img, max_images=10_000)
+    (with_images.get("metadata") or {}).pop("aita_author", None)   # the instructor's own link to the course
     try:
         student_nb, segs = release(with_images, assignment)
         student_nb, found = extract_media(student_nb)

@@ -48,7 +48,13 @@ const plugin: JupyterFrontEndPlugin<void> = {
         console.warn('jupyterlab-aita: settings not loaded', e);
       }
     }
-    const panel = new TutorPanel(rendermime, settings);
+    // The student preview opens as a notebook next to the instructor's (author mode).
+    const openNotebook = async (path: string, content: object) => {
+      await app.serviceManager.contents.save(path, { type: 'notebook', format: 'json', content });
+      const w: any = await app.commands.execute('docmanager:open', { path });
+      await w?.context?.revert?.(); // already open: show the new content
+    };
+    const panel = new TutorPanel(rendermime, settings, openNotebook);
     panel.title.icon = aitaIcon;
     app.shell.add(panel, 'right', { rank: 600 });
     restorer?.add(panel, 'aita-panel');

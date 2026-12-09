@@ -132,3 +132,26 @@ class Client:
             if e.status == 404:
                 return None
             raise
+
+    # -- authoring (instructors) ----------------------------------------------
+
+    def upload(self, ch: str, body: dict) -> dict:
+        """Upload an instructor notebook as an assignment (``POST …/assignments``)."""
+        return self.request("POST", f"/courses/{ch}/assignments", json=body)
+
+    def update_assignment(self, ch: str, aid: str, fields: dict) -> dict:
+        return self.request("PATCH", f"/courses/{ch}/assignments/{aid}", json=fields)
+
+    def author_check(self, ch: str, notebook: dict, assignment_id: str | None = None,
+                     format: str | None = None) -> dict:
+        """How AI-TA reads an instructor notebook: format, questions, warnings. Stores nothing."""
+        return self.request("POST", f"/courses/{ch}/authoring/check",
+                            json={"notebook": notebook, "assignment_id": assignment_id, "format": format})
+
+    def author_preview(self, ch: str, notebook: dict, format: str | None = None) -> dict:
+        """``{"notebook": …}``: what students would get, without solutions. Stores nothing."""
+        return self.request("POST", f"/courses/{ch}/authoring/preview", json={"notebook": notebook, "format": format})
+
+    def author_assist(self, ch: str, body: dict) -> dict:
+        """The authoring assistant: ``task`` ``draft`` (new cells) or ``check`` (a rubric review)."""
+        return self.request("POST", f"/courses/{ch}/authoring/assist", json=body)
