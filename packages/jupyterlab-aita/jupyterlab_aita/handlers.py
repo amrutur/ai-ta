@@ -352,6 +352,21 @@ class GradeHandler(BaseHandler):
         self.finish(json.dumps({"submission": sub}, default=str))
 
 
+class RegradeHandler(BaseHandler):
+    """POST {target, metadata, question_id, reason} -> the request, then the
+    panel reloads the grade. Allowed only after release, as the server rules."""
+
+    @tornado.web.authenticated
+    @_handles
+    async def post(self):
+        b = self.body()
+        qid, reason = str(b.get("question_id") or ""), str(b.get("reason") or "").strip()
+        if not qid or not reason:
+            raise AitaError(400, "Say which question and why the mark should change.")
+        s = self.state.session(self.target(b))
+        self.finish(json.dumps(await self.call(s.request_regrade, qid, reason), default=str))
+
+
 # ---------------------------------------------------------------------------
 # Author mode (instructors): the notebook is their own source notebook
 # ---------------------------------------------------------------------------
@@ -464,6 +479,7 @@ ROUTES = [
     ("ask", AskHandler),
     ("submit", SubmitHandler),
     ("grade", GradeHandler),
+    ("regrade", RegradeHandler),
     ("author/status", AuthorStatusHandler),
     ("author", AuthorHandler),
 ]

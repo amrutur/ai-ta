@@ -148,8 +148,10 @@ async def sync_lineitem_dates(store: Store, services: PlatformServices, ch: str,
 
 def score_payload(user_id: str, grade: dict | None) -> dict:
     now = utcnow().isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    if grade and grade.get("released"):
-        return {"userId": user_id, "scoreGiven": float(grade["total"]), "scoreMaximum": float(grade["max"]),
+    from v2.grade_review import published
+    shown = published(grade)   # the released copy: later staff changes wait for the next release
+    if shown:
+        return {"userId": user_id, "scoreGiven": float(shown["total"]), "scoreMaximum": float(shown["max"]),
                 "activityProgress": "Completed", "gradingProgress": "FullyGraded", "timestamp": now}
     return {"userId": user_id, "activityProgress": "Submitted", "gradingProgress": "PendingManual",
             "timestamp": now}

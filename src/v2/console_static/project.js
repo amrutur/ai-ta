@@ -5,6 +5,7 @@
 import { api, apiForm, apiStream } from './api.js';
 import { badge, h, link } from './dom.js';
 import { markdown } from './markdown.js';
+import { studentRequests } from './regrades.js';
 import { lateBadge, lateText, when } from './schedule.js';
 import { actionButton, field, fmt, statusLine, table } from './ui.js';
 
@@ -116,13 +117,14 @@ export function projectTab(ctx, c, a) {
   ];
 }
 
-function partsList(parts, grade) {
+function partsList(parts, grade, extra = () => null) {
   return parts.map((p) => {
     const g = grade && grade.questions[p.id];
     return h('section', { class: 'box question', 'data-part': p.id },
       h('h3', {}, p.title, ' · ', g ? marks(g.marks, g.max) : pts(p.points)),
       p.guidance && prose(p.guidance),
-      g && g.feedback && h('div', { class: 'feedback' }, h('div', { class: 'muted small' }, 'Feedback'), prose(g.feedback)));
+      g && g.feedback && h('div', { class: 'feedback' }, h('div', { class: 'muted small' }, 'Feedback'), prose(g.feedback)),
+      g && extra(p.id));
   });
 }
 
@@ -137,6 +139,8 @@ export async function projectSubmissions(ctx, c, a, { submissions, students, nam
   const base = apiBase(ch, aid);
   const graded = submissions.filter((s) => s.total !== undefined);
   const released = graded.filter((s) => s.released);
+  const toRelease = graded.filter((s) => !s.released || s.changed_since_release);
+  const waiting = submissions.reduce((n, s) => n + (s.open_regrades || 0), 0);
   const status = statusLine();
   const log = h('pre', { class: 'log', hidden: true, 'aria-live': 'polite' });
   const toReview = submissions.filter((s) => s.review !== 'current').length;
@@ -163,14 +167,15 @@ export async function projectSubmissions(ctx, c, a, { submissions, students, nam
   const shared = (s) => repoCount[String(s.repo || '').toLowerCase()] > 1;
   const subPath = (s) => `${coursePath(ch)}/assignments/${enc(aid)}/submissions/${enc(s.student)}`;
   return [
-    h('p', {}, `${submissions.length} of ${students.length} student${students.length === 1 ? '' : 's'} submitted · ${graded.length} marked · ${released.length} released`),
+    h('p', {}, `${submissions.length} of ${students.length} student${students.length === 1 ? '' : 's'} submitted · ${graded.length} marked · ${released.length} released`,
+      waiting ? [' · ', link(`${coursePath(ch)}/regrades`, `${waiting} regrade request${waiting === 1 ? '' : 's'} waiting`)] : ''),
     h('p', { class: 'muted' }, 'Projects are marked by staff, part by part. The AI can draft review comments for each part first; it does not give marks.'),
     status,
     h('div', { class: 'actions' },
       submissions.length > 0 && actionButton(toReview ? `Draft AI reviews for ${toReview}` : 'Draft AI reviews', review(false), { kind: 'primary', status }),
       submissions.length > 0 && submissions.length > toReview && actionButton('Redraft all', review(true), { confirm: `Draft all ${submissions.length} reviews again?`, status }),
-      instructor && graded.length > released.length && actionButton('Release grades', release(true),
-        { kind: 'primary', confirm: `Show ${graded.length - released.length} grades to students?`, status }),
+      instructor && toRelease.length > 0 && actionButton('Release grades', release(true),
+        { kind: 'primary', confirm: `Show ${toRelease.length} grade${toRelease.length === 1 ? '' : 's'} to students?`, status }),
       instructor && released.length > 0 && actionButton('Withdraw grades', release(false), { confirm: 'Hide the released grades from students?', status })),
     log,
     table([
@@ -180,7 +185,9 @@ export async function projectSubmissions(ctx, c, a, { submissions, students, nam
       { label: 'Repository', cell: (s) => [s.repo, shared(s) && h('div', {}, badge('Also submitted by another student', 'bad'))] },
       { label: 'AI review', cell: (s) => (s.review ? badge(...REVIEW[s.review]) : '—') },
       { label: 'Marks', cell: (s) => (s.total === undefined ? link(subPath(s), 'Mark') : marks(s.total, s.max)), cls: 'num' },
-      { label: 'Released', cell: (s) => (s.total === undefined ? '' : s.released ? badge('Released', 'ok') : badge('Not yet', 'pending')) },
+      { label: 'Released', cell: (s) => [s.total === undefined ? '' : s.changed_since_release ? badge('Changed since release', 'pending')
+        : s.released ? badge('Released', 'ok') : badge('Not yet', 'pending'),
+      s.open_regrades ? h('div', {}, badge(`${s.open_regrades} regrade request${s.open_regrades === 1 ? '' : 's'}`, 'bad')) : null] },
     ], submissions, { empty: 'No submissions yet.', rowAttrs: (s) => ({ 'data-student': s.student }) }),
   ];
 }
@@ -315,7 +322,8 @@ export function composer(ctx, tid) {
 export async function studentProject(ctx, c, row, a, threads) {
   const ch = c.course_handle;
   const aid = a.assignment_id;
-  const mine = row.my_submission;
+  const mine = row.my_submission && row.my_submission.grade
+    ? await api(`${apiBase(ch, aid)}/submissions/me`) : row.my_submission;   // with the regrade requests
   const closed = a.status === 'closed';
   const g = mine && mine.grade;
   const due = a.my_due_at;
@@ -326,7 +334,7 @@ export async function studentProject(ctx, c, row, a, threads) {
     due && h('p', { 'data-dates': '' }, `Due ${when(due)}${extended ? ' (your extension)' : ''}. ${lateText(a.late_policy)}`),
     prose(a.preamble),
     h('h2', {}, g ? 'Marks and feedback' : 'How it is marked'),
-    partsList(a.parts, g),
+    partsList(a.parts, g, (pid) => studentRequests(ctx, ch, aid, mine, pid)),
     h('h2', {}, 'Your work'),
     mine ? [
       h('p', { 'data-work': '' }, `Submitted ${when(mine.submitted_at)}`, mine.attempt > 1 ? ` (attempt ${mine.attempt})` : '', '. ',

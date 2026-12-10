@@ -18,6 +18,7 @@ The panel shows:
 - **A question selector** and the conversation for that question. Each question has its own conversation; *General* is for the assignment as a whole. The conversations are kept on the server, so they follow you between Colab and JupyterLab.
 - **Ask.** Your message goes to the tutor with your current answers, and the reply appears as it is written.
 - **Submit**, and your grade and feedback once the instructor releases them.
+- **Ask for a regrade** under a released question, with a reason. The answer appears in the panel.
 
 If the panel says the AI-TA server needs a newer `aita-client`, run `%pip install -U aita-client` and restart the session (Colab: *Runtime → Restart session*).
 

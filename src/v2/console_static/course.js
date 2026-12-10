@@ -8,6 +8,7 @@ import { badge, h, link } from './dom.js';
 import { markdown } from './markdown.js';
 import { composer, projectForm, projectSubmission, projectSubmissions, projectTab } from './project.js';
 import { fromLocalInput, KIND_HINT, kindBadge, lateBadge, NOTEBOOK_KINDS, toLocalInput } from './schedule.js';
+import { historyTable, questionReview, regradeQueue, REVIEW, staffRequests } from './regrades.js';
 import { myAssignments, studentAssignment } from './student.js';
 import { actionButton, field, fmt, statusLine, table, tabs } from './ui.js';
 
@@ -134,7 +135,7 @@ export async function joinCoursePage(ctx, code) {
 
 // ------------------------------------------------------------------ course page
 
-const TABS = [['overview', 'Overview'], ['assignments', 'Assignments'], ['members', 'Members'], ['settings', 'Settings']];
+const TABS = [['overview', 'Overview'], ['assignments', 'Assignments'], ['regrades', 'Regrades'], ['members', 'Members'], ['settings', 'Settings']];
 
 export async function coursePage(ctx, ch, tab) {
   const c = await loadCourse(ctx, ch);
@@ -150,7 +151,7 @@ export async function coursePage(ctx, ch, tab) {
   const entry = visible.find(([k]) => k === tab);
   if (!entry) return null;
   ctx.setCrumbs(tab === 'overview' ? [[c.course_name, null]] : [[c.course_name, coursePath(ch)], [entry[1], null]]);
-  const view = { overview: overviewView, assignments: assignmentsView, members: membersView, settings: settingsView }[tab];
+  const view = { overview: overviewView, assignments: assignmentsView, regrades: regradeQueue, members: membersView, settings: settingsView }[tab];
   return [
     h('h1', {}, c.course_name),
     h('p', { class: 'muted' }, [c.term_id, c.course_handle].filter(Boolean).join(' · ')),
@@ -425,11 +426,14 @@ async function settingsView(ctx, c) {
     options: Object.entries(MODE).map(([k, v]) => [k, v === MODE.approval ? 'Students ask; the instructor approves' : v]) });
   const tutor = h('input', { type: 'checkbox', id: 'set-tutor', checked: c.isactive_tutor !== false });
   const assess = h('input', { type: 'checkbox', id: 'set-assess', checked: c.assessment_enabled !== false });
+  const regrades = field('Regrade requests per question', { type: 'number', min: 0, max: 5, step: 1, value: c.regrade_requests_per_question ?? 1 },
+    'How many times a student may ask for a regrade of one question, after grades are released. 0 turns requests off.');
   const save = async () => {
     await api(apiCourse(ch), { method: 'PATCH', body: {
       course_name: name.input.value, course_topics: topics.input.value, description: desc.input.value,
       links: parseLinks(links.input.value), enrollment_mode: mode.input.value,
-      isactive_tutor: tutor.checked, assessment_enabled: assess.checked } });
+      isactive_tutor: tutor.checked, assessment_enabled: assess.checked,
+      regrade_requests_per_question: Number(regrades.input.value || 0) } });
     ctx.refresh('Settings saved.');
   };
   const out = [status,
@@ -437,6 +441,7 @@ async function settingsView(ctx, c) {
       name.el, topics.el, desc.el, links.el, mode.el,
       h('label', { class: 'check' }, tutor, ' The tutor answers students'),
       h('label', { class: 'check' }, assess, " Keep progress notes on each student's conversations (staff only)"),
+      regrades.el,
       h('div', { class: 'actions' }, actionButton('Save settings', save, { kind: 'primary', status })))];
 
   out.push(...environmentForm(ctx, c));
@@ -668,6 +673,9 @@ async function submissionsView(ctx, c, a) {
   const names = Object.fromEntries(members.map((m) => [m.email, m.name]));
   const graded = submissions.filter((s) => s.total !== undefined);
   const released = graded.filter((s) => s.released);
+  const toRelease = graded.filter((s) => !s.released || s.changed_since_release);
+  const unreviewed = graded.filter((s) => s.grade_review === 'ai');
+  const waiting = submissions.reduce((n, s) => n + (s.open_regrades || 0), 0);
   const status = statusLine();
   const log = h('pre', { class: 'log', hidden: true, 'aria-live': 'polite' });
 
@@ -692,6 +700,10 @@ async function submissionsView(ctx, c, a) {
 
   if (a.kind === 'project') return projectSubmissions(ctx, c, a, { submissions, students, names });
   const ungraded = submissions.length - graded.length;
+  const accept = async () => {
+    const r = await api(`${base}/grades/accept`, { method: 'POST', body: {} });
+    ctx.refresh(`${plural(r.accepted.length, 'grade')} accepted.${r.with_errors.length ? ` ${r.with_errors.length} with grading errors left out: regrade those answers or set their marks.` : ''}`);
+  };
   if (!a.graded) {
     return [h('p', {}, `${submissions.length} of ${plural(students.length, 'student')} submitted. This is practice: it is not graded.`),
       table([
@@ -701,14 +713,17 @@ async function submissionsView(ctx, c, a) {
       ], submissions, { empty: 'No submissions yet.', rowAttrs: (s) => ({ 'data-student': s.student }) })];
   }
   return [
-    h('p', {}, `${submissions.length} of ${plural(students.length, 'student')} submitted · ${graded.length} graded · ${released.length} released`),
+    h('p', {}, `${submissions.length} of ${plural(students.length, 'student')} submitted · ${graded.length} graded · ${released.length} released`,
+      waiting ? [' · ', link(`${coursePath(ch)}/regrades`, `${plural(waiting, 'regrade request')} waiting`)] : ''),
     status,
     h('div', { class: 'actions' },
       actionButton(ungraded ? `Grade ${ungraded} new submission${ungraded > 1 ? 's' : ''}` : 'Grade new submissions', run(false),
         { kind: 'primary', status }),
-      graded.length > 0 && actionButton('Regrade all', run(true), { confirm: `Grade all ${submissions.length} again? This replaces the current grades.`, status }),
-      instructor && graded.length > released.length && actionButton('Release grades', release(true),
-        { kind: 'primary', confirm: `Show ${graded.length - released.length} grades to students?`, status }),
+      graded.length > 0 && actionButton('Regrade all', run(true), { confirm: `Grade all ${submissions.length} again? Marks changed by staff are kept.`, status }),
+      unreviewed.length > 0 && actionButton(`Accept ${plural(unreviewed.length, 'AI grade')}`, accept,
+        { confirm: `Mark ${plural(unreviewed.length, 'grade')} as reviewed, as the AI graded them?`, status }),
+      instructor && toRelease.length > 0 && actionButton('Release grades', release(true),
+        { kind: 'primary', confirm: `Show ${plural(toRelease.length, 'grade')} to students${toRelease.some((x) => x.released) ? ' (some changed since the last release)' : ''}?`, status }),
       instructor && released.length > 0 && actionButton('Withdraw grades', release(false), { confirm: 'Hide the released grades from students?', status }),
       instructor && c.enrollment_mode === 'lti' && actionButton('Resend grades to the LMS', async () => {
         const r = await api(`${base}/grades/lms-sync`, { method: 'POST' });
@@ -721,7 +736,9 @@ async function submissionsView(ctx, c, a) {
       { label: 'Attempt', cell: (s) => s.attempt, cls: 'num' },
       { label: 'Submitted', cell: (s) => [when(s.submitted_at), s.late && h('div', {}, lateBadge(s.late))] },
       { label: 'Grade', cell: (s) => (s.total === undefined ? (s.status === 'grading_error' ? badge('Error', 'bad') : '—') : `${fmt.int(s.total)} / ${fmt.int(s.max)}`), cls: 'num' },
-      { label: 'Released', cell: (s) => (s.total === undefined ? '' : s.released ? badge('Released', 'ok') : badge('Not yet', 'pending')) },
+      { label: 'Review', cell: (s) => [s.grade_review ? badge(...REVIEW[s.grade_review]) : '', s.open_regrades ? h('div', {}, badge(`${plural(s.open_regrades, 'regrade request')}`, 'bad')) : null] },
+      { label: 'Released', cell: (s) => (s.total === undefined ? '' : s.changed_since_release ? badge('Changed since release', 'pending')
+        : s.released ? badge('Released', 'ok') : badge('Not yet', 'pending')) },
     ], submissions, { empty: 'No submissions yet.', rowAttrs: (s) => ({ 'data-student': s.student }) }),
   ];
 }
@@ -789,13 +806,35 @@ export async function submissionPage(ctx, ch, aid, student) {
       h('p', { class: 'muted' }, `Attempt ${s.attempt} · submitted ${when(s.submitted_at)}`,
         g ? ` · ${fmt.int(g.total)} / ${fmt.int(g.max)}${g.late_penalty_percent ? ` (${fmt.int(g.raw_total)} before the ${g.late_penalty_percent}% late penalty)` : ''} · ${g.released ? 'released' : 'not released'}` : ' · not marked',
         s.late ? [' ', lateBadge(s.late)] : null),
-      projectSubmission(ctx, c, a, s)];
+      projectSubmission(ctx, c, a, s),
+      (s.regrade_requests || []).length > 0 && [h('h2', {}, 'Regrade requests'),
+        a.parts.map((p) => { const r = staffRequests(ctx, c, s, p.id); return r && [h('h3', {}, p.title), r]; })],
+      g && historyTable(s.audit)];
   }
+  const status = statusLine();
+  const regradeAll = async () => {
+    let done = null;
+    await apiStream(`${base}/grade`, { students: [student], regrade: true }, (ev) => { if (ev.type === 'done') done = ev; });
+    const r = done && done.graded[0];
+    ctx.refresh(r ? `Regraded: ${fmt.int(r.total)} / ${fmt.int(r.max)}${r.errors.length ? ` (errors on ${r.errors.join(', ')})` : ''}. Marks changed by staff are kept.` : 'Not regraded.');
+  };
+  const acceptOne = async () => {
+    await api(`${base}/grades/accept`, { method: 'POST', body: { students: [student] } });
+    ctx.refresh('Grade accepted as reviewed.');
+  };
   return [
     h('h1', {}, student),
     h('p', { class: 'muted' }, `Attempt ${s.attempt} · submitted ${when(s.submitted_at)}`,
       g ? ` · ${fmt.int(g.total)} / ${fmt.int(g.max)}${g.late_penalty_percent ? ` (${fmt.int(g.raw_total)} before the ${g.late_penalty_percent}% late penalty)` : ''} · ${g.released ? 'released' : 'not released'}` : ' · not graded',
-      s.late ? [' ', lateBadge(s.late)] : null),
+      s.late ? [' ', lateBadge(s.late)] : null, ' ',
+      g && badge(...REVIEW[g.questions && Object.values(g.questions).some((x) => x.override) ? 'changed' : g.reviewed ? 'reviewed' : 'ai']),
+      s.changed_since_release ? [' ', badge('Changed since release', 'pending')] : null),
+    s.changed_since_release && s.published && h('p', { class: 'muted small' },
+      `The student sees ${fmt.int(s.published.total)} / ${fmt.int(s.published.max)} until grades are released again.`),
+    status,
+    a.graded && h('div', { class: 'actions' },
+      actionButton(g ? 'Regrade with the AI' : 'Grade with the AI', regradeAll, { status, confirm: g ? 'Grade every answer again? Marks changed by staff are kept.' : undefined }),
+      g && !g.reviewed && !Object.values(g.questions).some((x) => x.override) && actionButton('Accept the AI grade', acceptOne, { status })),
     a.assignment.questions.map((q) => {
       const r = (s.responses || {})[q.id] || {};
       const gq = g && g.questions[q.id];
@@ -805,8 +844,11 @@ export async function submissionPage(ctx, ch, aid, student) {
         r.outputs_text && [h('div', { class: 'muted small' }, 'Output'), h('pre', {}, r.outputs_text)],
         r.outputs_error && [h('div', { class: 'muted small' }, 'Error'), h('pre', {}, r.outputs_error)],
         gq && gq.feedback && [h('div', { class: 'muted small' }, 'Feedback'), prose(gq.feedback)],
-        gq && gq.error && h('p', { class: 'error' }, `Grading error: ${gq.error}`));
+        gq && gq.error && h('p', { class: 'error' }, `Grading error: ${gq.error}`),
+        questionReview(ctx, ch, aid, s, q.id),
+        staffRequests(ctx, c, s, q.id));
     }),
+    g && historyTable(s.audit),
   ];
 }
 

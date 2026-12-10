@@ -204,3 +204,10 @@ ul.plain { list-style: none; padding: 0; margin: .5rem 0 1rem; line-height: 1.7;
 details[data-new-project] > summary { cursor: pointer; font-weight: 600; margin-bottom: .6rem; }
 .box > h2:first-child { margin-top: 0; }
 textarea.mono, pre.commands { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem; }
+
+/* Grade review and regrades (8b) */
+.question .review { margin-top: .8rem; padding-top: .6rem; border-top: 1px dashed var(--border); }
+.question .review details.change summary, .ask-regrade summary { cursor: pointer; color: var(--accent, inherit); }
+.regrade { margin-top: .8rem; padding: .5rem .8rem; border-left: 3px solid var(--border); }
+.box.regrade { border-left-width: 3px; }
+.clip { display: inline-block; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }

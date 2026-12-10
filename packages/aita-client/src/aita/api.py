@@ -134,6 +134,11 @@ class Client:
                 return None
             raise
 
+    def request_regrade(self, ch: str, aid: str, question_id: str, reason: str) -> dict:
+        """Ask for a regrade of one question of a released grade, with a reason."""
+        return self.request("POST", f"/courses/{ch}/assignments/{aid}/regrade-requests",
+                            json={"question_id": question_id, "reason": reason})
+
     # -- authoring (instructors) ----------------------------------------------
 
     def upload(self, ch: str, body: dict) -> dict:

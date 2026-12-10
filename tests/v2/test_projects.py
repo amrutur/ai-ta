@@ -230,9 +230,13 @@ def test_staff_mark_each_part_with_the_late_penalty_and_release(client, gh):
     assert client.post(f"{URL}/grades/release", headers=bearer(PROF), json={"release": True}).json()["released"] == [STUD]
     mine = client.get(f"{URL}/submissions/me", headers=bearer(STUD)).json()["grade"]
     assert mine["total"] == 72 and mine["questions"]["writeup"] == {"marks": 30, "max": 40, "feedback": "Short."}
-    # Changing marks withdraws the grade until the next release.
+    # Changed marks wait for the next release; the student keeps seeing the released ones.
     client.put(f"{URL}/submissions/{STUD}/marks", headers=bearer(TA), json={"parts": {**marks, "readme": {"marks": 10}}})
-    assert "grade" not in client.get(f"{URL}/submissions/me", headers=bearer(STUD)).json()
+    assert client.get(f"{URL}/submissions/me", headers=bearer(STUD)).json()["grade"]["questions"]["readme"]["marks"] == 5
+    staff = client.get(f"{URL}/submissions/{STUD}", headers=bearer(TA)).json()
+    assert staff["changed_since_release"] and [(a["question_id"], a["old"]["marks"], a["new"]["marks"]) for a in staff["audit"]] == [("readme", 5, 10)]
+    assert client.post(f"{URL}/grades/release", headers=bearer(PROF), json={"release": True}).json()["released"] == [STUD]
+    assert client.get(f"{URL}/submissions/me", headers=bearer(STUD)).json()["grade"]["questions"]["readme"]["marks"] == 10
 
 
 def test_tutor_guides_on_the_project(client, llm):

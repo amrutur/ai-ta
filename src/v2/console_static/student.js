@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { badge, h, link } from './dom.js';
 import { markdown } from './markdown.js';
 import { studentProject } from './project.js';
+import { studentRequests } from './regrades.js';
 import { kindBadge, lateBadge, lateText, when } from './schedule.js';
 import { actionButton, field, fmt, statusLine, table } from './ui.js';
 
@@ -83,7 +84,8 @@ export async function studentAssignment(ctx, c, aid) {
   if (a.kind === 'project') {
     return [head(a.status === 'closed' ? badge('Closed') : badge('Open', 'ok')), await studentProject(ctx, c, row, a, threads)];
   }
-  const mine = row.my_submission;
+  const mine = row.my_submission && row.my_submission.grade
+    ? await api(`${base}/submissions/me`) : row.my_submission;   // with the regrade requests
   const closed = a.status === 'closed';
   const g = mine && mine.grade;
   const due = a.my_due_at;
@@ -134,7 +136,8 @@ export async function studentAssignment(ctx, c, aid) {
         h('h3', {}, q.id, ' · ', gq ? marks(gq.marks, gq.max) : `${fmt.int(q.points)} point${q.points === 1 ? '' : 's'}`),
         q.context && prose(q.context),
         prose(q.prompt || ''),
-        gq && gq.feedback && h('div', { class: 'feedback' }, h('div', { class: 'muted small' }, 'Feedback'), prose(gq.feedback)));
+        gq && gq.feedback && h('div', { class: 'feedback' }, h('div', { class: 'muted small' }, 'Feedback'), prose(gq.feedback)),
+        gq && studentRequests(ctx, ch, aid, mine, q.id));
     }),
 
     (a.tutor || used.length > 0) && [

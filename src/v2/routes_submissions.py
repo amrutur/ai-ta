@@ -20,12 +20,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from platform_config import get as cfg
-from v2 import grading, schedule, usage, workspace
+from v2 import grade_review, grading, schedule, usage, workspace
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.llm import LLM, Retriever, get_llm, get_retriever
 from v2.lti import ags
 from v2.lti.services import PlatformServices, get_platform_services
-from v2.schemas import GradeRelease, GradeRun, SubmissionCreate
+from v2.schemas import GradeAccept, GradeRelease, GradeRun, QuestionMark, SubmissionCreate
 from v2.store import Store, norm_email, utcnow
 
 router = APIRouter(prefix="/courses/{course_handle}/assignments/{assignment_id}", tags=["v2 submissions"])
@@ -49,15 +49,12 @@ def _summary(sub: dict, staff: bool) -> dict:
     if sub.get("project"):
         out["project"] = sub["project"]
     grade = sub.get("grade")
-    if grade and (staff or grade.get("released")):
-        out["grade"] = grade if staff else {
-            "total": grade["total"], "max": grade["max"], "graded_at": grade["graded_at"],
-            "raw_total": grade.get("raw_total", grade["total"]),
-            "late_penalty_percent": grade.get("late_penalty_percent") or 0,
-            "questions": {qid: {k: r.get(k) for k in ("marks", "max", "feedback")}
-                          for qid, r in grade["questions"].items()},
-        }
-    elif grade:
+    shown = grade_review.published(grade)
+    if staff and grade:
+        out["grade"] = grade
+    elif shown:
+        out["grade"] = {**shown, "graded_at": grade["graded_at"], "released_at": grade.get("released_at")}
+    if grade and not shown and not staff:
         out["status"] = "submitted"  # an unreleased grade is invisible to the student
     return out
 
@@ -134,6 +131,9 @@ async def list_submissions(course_handle: str, assignment_id: str,
                            _: CourseAccess = Depends(require_course_role("ta")),
                            store: Store = Depends(get_store)):
     subs = await store.list_submissions(course_handle, assignment_id)
+    open_req: dict[str, int] = {}
+    for r in await store.list_regrade_requests(course_handle, assignment_id, status="open"):
+        open_req[r["student"]] = open_req.get(r["student"], 0) + 1
     out = []
     for s in sorted(subs, key=lambda s: s["student"]):
         row = {k: s.get(k) for k in ("student", "attempt", "submitted_at", "status", "late")}
@@ -144,7 +144,10 @@ async def list_submissions(course_handle: str, assignment_id: str,
             row["review"] = ("error" if r.get("error") else "current" if r.get("attempt") == s.get("attempt")
                              else "old") if r else None
         if s.get("grade"):
-            row.update(total=s["grade"]["total"], max=s["grade"]["max"], released=s["grade"]["released"])
+            g = s["grade"]
+            row.update(total=g["total"], max=g["max"], released=g["released"],
+                       grade_review=grade_review.review_state(g), changed_since_release=grade_review.changed_since_release(g))
+        row["open_regrades"] = open_req.get(s["student"], 0)
         out.append(row)
     return {"submissions": out}
 
@@ -157,7 +160,20 @@ async def my_submission(course_handle: str, assignment_id: str,
     sub = await store.get_submission(course_handle, assignment_id, principal.email)
     if sub is None:
         raise HTTPException(404, "You have not submitted this assignment.")
-    return _summary(sub, staff=False)
+    out = _summary(sub, staff=False)
+    if out.get("grade"):
+        course = await store.get_course_cached(course_handle) or {}
+        reqs = await store.list_regrade_requests(course_handle, assignment_id, student=principal.email)
+        out["regrade_requests"] = [regrade_view(r) for r in sorted(reqs, key=lambda r: r["requested_at"])]
+        out["regrade_limit"] = grade_review.regrade_limit(course)
+    return out
+
+
+def regrade_view(r: dict, staff: bool = False) -> dict:
+    keys = ["id", "question_id", "reason", "status", "requested_at", "note", "decided_at", "marks_before", "marks_after"]
+    if staff:
+        keys += ["student", "assignment_id", "attempt", "max", "decided_by"]
+    return {k: r.get(k) for k in keys}
 
 
 @router.get("/submissions/{student}")
@@ -167,7 +183,12 @@ async def get_submission(course_handle: str, assignment_id: str, student: str,
     sub = await store.get_submission(course_handle, assignment_id, student)
     if sub is None:
         raise HTTPException(404, f"No submission from {student}.")
-    return {**_summary(sub, staff=True), "responses": sub.get("responses"), "review": sub.get("review")}
+    reqs = await store.list_regrade_requests(course_handle, assignment_id, student=student)
+    return {**_summary(sub, staff=True), "responses": sub.get("responses"), "review": sub.get("review"),
+            "published": (sub.get("grade") or {}).get("published"),
+            "changed_since_release": grade_review.changed_since_release(sub.get("grade")),
+            "audit": await store.list_grade_audit(course_handle, assignment_id, student),
+            "regrade_requests": [regrade_view(r, staff=True) for r in sorted(reqs, key=lambda r: r["requested_at"])]}
 
 
 @router.post("/grade")
@@ -188,16 +209,22 @@ async def grade(course_handle: str, assignment_id: str, body: GradeRun,
     if schedule.is_project(doc):
         raise HTTPException(409, "Projects are marked by staff, part by part. Draft AI reviews with /reviews.")
     assignment = Assignment.from_dict(doc["assignment"])
+    if body.questions:
+        unknown = sorted(set(body.questions) - {q.id for q in assignment.questions})
+        if unknown:
+            raise HTTPException(422, f"No question {', '.join(unknown)} in this assignment.")
+    regrade = body.regrade or bool(body.questions)
     course = await store.get_course(course_handle) or {}
     subs = {s["student"]: s for s in await store.list_submissions(course_handle, assignment_id)}
     wanted = [norm_email(e) for e in body.students] if body.students else sorted(subs)
     missing = [e for e in wanted if e not in subs]
-    todo = [e for e in wanted if e in subs and (body.regrade or not subs[e].get("grade"))]
+    todo = [e for e in wanted if e in subs and (regrade or not subs[e].get("grade"))]
     skipped = [e for e in wanted if e in subs and e not in todo]
 
     async def one(email: str):
         return email, await grading.grade_submission(llm, retriever, store, course, course_handle,
-                                                     assignment_id, assignment, subs[email], principal.email)
+                                                     assignment_id, assignment, subs[email], principal.email,
+                                                     questions=body.questions, replace_overrides=body.replace_overrides)
 
     tasks = [asyncio.ensure_future(one(e)) for e in todo]
 
@@ -238,21 +265,114 @@ async def release_grades(course_handle: str, assignment_id: str, body: GradeRele
     changed = []
     for s in await store.list_submissions(course_handle, assignment_id):
         g = s.get("grade")
-        if g and g.get("released") != body.release:
-            g = {**g, "released": body.release, "released_at": utcnow() if body.release else None}
-            await store.update_submission(course_handle, assignment_id, s["student"], {"grade": g})
-            changed.append(s["student"])
+        if not g:
+            continue
+        if body.release and (not g.get("released") or grade_review.changed_since_release(g)
+                             or not g.get("published")):
+            g = grade_review.publish(g)
+        elif not body.release and g.get("released"):
+            g = grade_review.withdraw(g)
+        else:
+            continue
+        await store.update_submission(course_handle, assignment_id, s["student"], {"grade": g})
+        changed.append(s["student"])
     course = await store.get_course(course_handle) or {}
     await store.log_event({"type": "grade_release", "org_id": usage.org_key(course),
                            "course_handle": course_handle, "assignment_id": assignment_id,
                            "release": body.release, "students": changed, "by": principal.email})
     out: dict = {"released" if body.release else "withdrawn": changed}
     if changed:
-        try:   # the LMS gradebook follows; a failure there never undoes the release
-            lms = await ags.publish_grades(store, services, course_handle, assignment_id, changed)
-        except Exception as e:  # noqa: BLE001
-            logging.error("AGS publish failed for %s/%s: %s", course_handle, assignment_id, e)
-            lms = {"error": f"{type(e).__name__}: {e}"[:300]}
+        lms = await send_to_lms(store, services, course_handle, assignment_id, changed)
         if lms is not None:
             out["lms"] = lms
     return out
+
+
+async def send_to_lms(store: Store, services: PlatformServices, ch: str, aid: str, students: list[str]) -> dict | None:
+    """Post these students' grades to the LMS; a failure there never undoes a release."""
+    try:
+        return await ags.publish_grades(store, services, ch, aid, students)
+    except Exception as e:  # noqa: BLE001
+        logging.error("AGS publish failed for %s/%s: %s", ch, aid, e)
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
+# ---------------------------------------------------------------------------
+# Grade review (phase 8b, ARCHITECTURE §9.6)
+# ---------------------------------------------------------------------------
+
+async def _graded_submission(store: Store, ch: str, aid: str, student: str) -> tuple[dict, dict]:
+    doc = await _assignment(store, ch, aid, staff=True)
+    if not schedule.graded(doc):
+        raise HTTPException(409, "Practice assignments are not graded.")
+    sub = await store.get_submission(ch, aid, norm_email(student))
+    if sub is None:
+        raise HTTPException(404, f"No submission from {student}.")
+    if not sub.get("grade"):
+        raise HTTPException(409, "This submission has not been graded yet.")
+    return doc, sub
+
+
+def _staff_grade_view(sub: dict) -> dict:
+    g = sub["grade"]
+    return {"student": sub["student"], "grade": g, "grade_review": grade_review.review_state(g),
+            "changed_since_release": grade_review.changed_since_release(g)}
+
+
+@router.put("/submissions/{student}/grade/questions/{question_id}")
+async def set_question_mark(course_handle: str, assignment_id: str, student: str, question_id: str,
+                            body: QuestionMark,
+                            _: CourseAccess = Depends(require_course_role("ta")),
+                            principal: Principal = Depends(current_principal),
+                            store: Store = Depends(get_store)):
+    """Change one question's marks and feedback by hand. The AI's result is
+    kept beside it, and a rerun of the grader leaves the change in place.
+    A released grade shows the change to the student after the next release."""
+    doc, sub = await _graded_submission(store, course_handle, assignment_id, student)
+    grade, audit = grade_review.change(sub["grade"], question_id, body.marks, body.feedback, principal.email,
+                                       "staff", body.reason, ai_graded=not schedule.is_project(doc))
+    course = await store.get_course(course_handle) or {}
+    await grade_review.save(store, course, course_handle, assignment_id, sub["student"], grade, [audit])
+    return _staff_grade_view({**sub, "grade": grade})
+
+
+@router.delete("/submissions/{student}/grade/questions/{question_id}")
+async def undo_question_mark(course_handle: str, assignment_id: str, student: str, question_id: str,
+                             _: CourseAccess = Depends(require_course_role("ta")),
+                             principal: Principal = Depends(current_principal),
+                             store: Store = Depends(get_store)):
+    """Go back to the AI grader's marks and feedback for one question."""
+    _, sub = await _graded_submission(store, course_handle, assignment_id, student)
+    grade, audit = grade_review.clear_override(sub["grade"], question_id, principal.email)
+    course = await store.get_course(course_handle) or {}
+    await grade_review.save(store, course, course_handle, assignment_id, sub["student"], grade, [audit])
+    return _staff_grade_view({**sub, "grade": grade})
+
+
+@router.post("/grades/accept")
+async def accept_grades(course_handle: str, assignment_id: str, body: GradeAccept,
+                        _: CourseAccess = Depends(require_course_role("ta")),
+                        principal: Principal = Depends(current_principal),
+                        store: Store = Depends(get_store)):
+    """Mark AI grades as reviewed. Grades with grading errors are left out:
+    regrade those questions or set their marks by hand."""
+    if not schedule.graded(await _assignment(store, course_handle, assignment_id, staff=True)):
+        raise HTTPException(409, "Practice assignments are not graded.")
+    wanted = {norm_email(e) for e in body.students} if body.students else None
+    accepted, errors = [], []
+    for s in await store.list_submissions(course_handle, assignment_id):
+        g = s.get("grade")
+        if not g or (wanted is not None and s["student"] not in wanted) or g.get("reviewed"):
+            continue
+        if g.get("errors"):
+            errors.append(s["student"])
+            continue
+        await store.update_submission(course_handle, assignment_id, s["student"],
+                                      {"grade": {**g, "reviewed": {"by": principal.email, "at": utcnow()}}})
+        accepted.append(s["student"])
+    if accepted:
+        course = await store.get_course(course_handle) or {}
+        await store.log_event({"type": "grades_accepted", "org_id": usage.org_key(course),
+                               "course_handle": course_handle, "assignment_id": assignment_id,
+                               "students": sorted(accepted), "by": principal.email})
+    return {"accepted": sorted(accepted), "with_errors": sorted(errors)}

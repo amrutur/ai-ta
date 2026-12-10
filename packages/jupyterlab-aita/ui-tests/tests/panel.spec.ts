@@ -133,3 +133,65 @@ test('panel signs in, follows the cell and renders a streamed reply', async ({ p
   const sent = asked[0].notebook.cells[4].source;
   expect(Array.isArray(sent) ? sent.join('') : sent).toBe('x = 42  # unsaved');
 });
+
+test('a released grade offers a regrade request per question', async ({ page, tmpPath }) => {
+  const regrades: any[] = [];
+  const json = (body: object, status = 200) => ({
+    status,
+    contentType: 'application/json',
+    body: JSON.stringify(body)
+  });
+  const submission = () => ({
+    status: 'graded',
+    attempt: 1,
+    grade: {
+      total: 1.5,
+      max: 5,
+      questions: {
+        q1: { marks: 1.5, max: 2, feedback: 'Rotations missing.' },
+        q2: { marks: 0, max: 3, feedback: 'No answer.' }
+      }
+    },
+    regrade_limit: 1,
+    regrade_requests: regrades.map((r, i) => ({ id: `r${i}`, status: 'open', ...r }))
+  });
+  await page.route('**/aita/*', async route => {
+    const name = new URL(route.request().url()).pathname.split('/').pop();
+    const body = route.request().postDataJSON() ?? {};
+    switch (name) {
+      case 'status':
+        return route.fulfill(json({
+          target: { server: META.server, course: 'c1', assignment: 'hw1' },
+          signed_in: true,
+          user: 's1@x.in'
+        }));
+      case 'assignment':
+        return route.fulfill(json({ title: 'Homework 1', questions: [{ id: 'q1' }, { id: 'q2' }] }));
+      case 'history':
+        return route.fulfill(json({ turns: [] }));
+      case 'grade':
+        return route.fulfill(json({ submission: submission() }));
+      case 'regrade':
+        regrades.push({ question_id: body.question_id, reason: body.reason });
+        return route.fulfill(json({ id: 'r0', status: 'open', question_id: body.question_id }));
+    }
+    return route.fulfill(json({ message: 'unexpected' }, 500));
+  });
+
+  await page.goto();
+  await page.contents.uploadContent(JSON.stringify(NOTEBOOK), 'text', `${tmpPath}/hw1.ipynb`);
+  await page.notebook.openByPath(`${tmpPath}/hw1.ipynb`);
+  await page.notebook.activate('hw1.ipynb');
+  await page.sidebar.openTab('aita-panel');
+
+  const panel = page.locator('#aita-panel');
+  await expect(panel.locator('.aita-grade')).toContainText('Grade: 1.5 / 5');
+  const q1 = panel.locator('.aita-feedback li').first();
+  await q1.getByRole('button', { name: 'ask for a regrade' }).click();
+  await q1.locator('.aita-regrade-input').fill('I named the three rotations too.');
+  await q1.getByRole('button', { name: 'Send' }).click();
+  await expect(q1).toContainText('Regrade requested; waiting for an answer.');
+  await expect(q1.getByRole('button', { name: 'ask for a regrade' })).toHaveCount(0);
+  await expect(panel.locator('.aita-notice')).toContainText('Regrade request on q1 sent');
+  expect(regrades).toEqual([{ question_id: 'q1', reason: 'I named the three rotations too.' }]);
+});

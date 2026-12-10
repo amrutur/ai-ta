@@ -133,7 +133,7 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 | Read a student's conversations with the tutor | Done | Console: *Assignment → Conversations* |
 | Turn the tutor off for the course | Done | Console: *Course → Settings* |
 | Allow students' own AI agents (MCP) | Done (switch), then Planned (7c) | Console: when uploading, or *Assignment → Questions*; only if the institution allows it. The MCP server itself is phase 7c |
-| Progress and usage at a glance | Partly done | Submitted, graded and released counts per assignment; per-course usage is on the institution's *Usage* tab. A course dashboard comes with 8b |
+| Progress and usage at a glance | Partly done | Submitted, graded and released counts per assignment; per-course usage is on the institution's *Usage* tab. Waiting regrade requests show on the assignment and the *Regrades* tab. A course dashboard is still to come |
 
 ### 4.4 Grading
 
@@ -141,10 +141,10 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 |---|---|---|
 | Grade all or some submissions with the AI grader | Done | Console: *Assignment → Submissions* (new ones, or regrade all), with live progress |
 | Look at submissions and grades | Done | Console: *Assignment → Submissions*, and each student's answers with marks and feedback |
-| Accept AI grades, or change a mark and feedback by hand | Planned (8b) | v1 has per-answer regrade (`/regrade_answer`) |
+| Accept AI grades, or change a mark and feedback by hand | Done (8b) | Console: *Accept N AI grades* on *Assignment → Submissions*; on a submission, *Change the marks* per question (the AI's result stays beside it, and *Back to the AI grade* undoes it), *Regrade this answer* or *Regrade with the AI* for the student, and the history of changes |
 | Release grades to students (and withdraw them) | Done | Console: *Assignment → Submissions* |
 | Push grades to the LMS gradebook | Done | Automatic on release when the course is linked to an LMS; *Resend grades to the LMS* in the console |
-| Handle regrade requests | Planned (8b) | A queue in the console; accept with a new mark or decline with a note |
+| Handle regrade requests | Done (8b) | Console: the course's *Regrades* tab lists waiting requests; on the submission, accept with new marks (an instructor can release at once) or decline with a note. Changes reach students and the LMS at the next release. *Settings* sets how many requests a student gets per question (default 1, 0 turns them off) |
 
 ---
 
@@ -163,7 +163,7 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 | See the kind, open and due dates (with their extension) and the late rule | Done (8d) | Console course and assignment pages; one line under the title in both panels |
 | Hand in a project: a PDF write-up and a GitHub repository with an outputs directory | Done (8g) | Console: the project page's submit form; the commit is pinned when submitted |
 | Ask the tutor from the web | Done (8g) | Console: *Ask the tutor* on a project page; a message box on every conversation page |
-| Request a regrade | Planned (8b) | In the console and the panels |
+| Request a regrade | Done (8b) | After release, *Ask for a regrade* under a question on the console's assignment page, or *ask for a regrade* in either panel, with a reason; the answer appears in the same place |
 | Use their own AI agent with the tutor's rules | Planned (7c) | MCP server, when the instructor allows it |
 | v1 notebooks with `show_teaching_assist_button` | Done | `aita.compat` keeps them working |
 
@@ -208,6 +208,6 @@ Decided 2026-12-08, for the first real course in January 2027 (it uses no LMS; s
 2. **Assignment kinds and dates** (8d, done 2026-12-09): labs with the tutor, quizzes without it.
 2a. **Projects** (8g, done 2026-12-09): a PDF write-up and a GitHub repository, marked by staff part by part with AI review drafts.
 3. **Instructor mode in the JupyterLab panel** (phase 7, step 3): upload, preview, AI help writing questions and rubrics.
-4. **Grade review and regrades** (8b).
+4. **Grade review and regrades** (8b, done 2026-12-10).
 5. **A staging dry run, then the production cut-over** (phase 10).
 6. Afterwards: course prompts and material (8c), the rest of course environments (8e: `aita setup`, hub images), instructor mode for Colab, MCP (7c), adaptive delivery (7d).

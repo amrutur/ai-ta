@@ -15,7 +15,7 @@ from aita.api import Client
 from aita.errors import AitaError
 from aita.session import Session, target_from
 
-from tests.v2.conftest import login
+from tests.v2.conftest import bearer, login
 from tests.v2.test_device_auth import approve
 from v2 import authz, device_auth, routes_threads
 
@@ -179,3 +179,20 @@ def test_device_flow_and_connect_key(client, monkeypatch):
     assert auth.redeem_connect_key(SERVER, flow2.device_code, http=client).email == STUD
     with pytest.raises(AitaError):
         auth.redeem_connect_key(SERVER, flow2.device_code, http=client)
+
+
+def test_regrade_request_from_the_client(client, llm):
+    holder = {"nb": downloaded(client)}
+    answer_cell(holder["nb"], "dof")["source"] = "Six."
+    s = student_session(client, holder)
+    s.submit()
+    with pytest.raises(AitaError) as e:
+        s.request_regrade("dof", "Both rotations and translations are there.")
+    assert e.value.status == 409 and "released" in str(e.value)
+    base, prof = f"/v2/courses/{CH}/assignments/{AID}", bearer(PROF)
+    assert client.post(f"{base}/grade", json={}, headers=prof).status_code == 200
+    assert client.post(f"{base}/grades/release", json={"release": True}, headers=prof).status_code == 200
+    r = s.request_regrade("dof", "Both rotations and translations are there.")
+    assert r["status"] == "open"
+    mine = s.my_submission()
+    assert mine["regrade_limit"] == 1 and [x["question_id"] for x in mine["regrade_requests"]] == ["dof"]

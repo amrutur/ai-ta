@@ -678,7 +678,7 @@ def test_members_roles_and_roster(page, server, world):
     sign_in(page, server, STUDENT)
     page.goto(course_url(server, world))
     page.wait_for_selector("main .tabs")
-    assert page.locator("main .tabs a").all_inner_texts() == ["Overview", "Assignments", "Members"]
+    assert page.locator("main .tabs a").all_inner_texts() == ["Overview", "Assignments", "Regrades", "Members"]
     page.click("main .tabs a:text-is('Members')")
     page.wait_for_selector("main table")
     assert page.locator("main button:text-is('Remove')").count() == 0
@@ -762,6 +762,53 @@ def test_student_sees_assignments_grade_and_feedback(page, server, world, client
     page.goto(course_url(server, world, "/assignments/hw1/submissions"))
     page.wait_for_selector("main h1:text-is('Page not found')")
     page.errors.clear()                                   # the deliberate 404s
+
+
+def test_regrade_request_from_student_to_staff_and_back(page, server, world, client, llm):
+    released_grade(client, world["ch"])
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world, "/assignments/hw1"))
+    dof = page.locator("main section[data-question=dof]")
+    dof.locator("summary:text-is('Ask for a regrade')").click()
+    dof.get_by_label("Why should the mark change?").fill("I named all six: three translations and three rotations.")
+    dof.locator("button:text-is('Send the request')").click()
+    flashed(page, "Your regrade request is sent")
+    assert "Waiting" in page.inner_text("main section[data-question=dof]")
+    assert page.locator("main section[data-question=dof] summary:text-is('Ask for a regrade')").count() == 0
+
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/regrades"))
+    row = page.locator("main tr[data-request]")
+    assert STUDENT in row.inner_text() and "Waiting" in row.inner_text()
+    row.locator("a").click()
+    box = page.locator("main section.regrade")
+    box.wait_for()
+    assert "three rotations" in box.inner_text()
+    box.get_by_label("New marks (out of 2)").fill("2")
+    box.get_by_label("Note to the student").fill("Agreed: all six are there.")
+    box.locator("button:text-is('Accept')").click()
+    flashed(page, "Accepted: 2 / 2. Released to the student.")
+    assert "Regrade request" in page.inner_text("main tr[data-audit]")
+
+    # A change by hand to another question waits for the next release.
+    jac = page.locator("main section[data-question=jac]")
+    jac.locator("summary:text-is('Change the marks')").click()
+    jac.get_by_label("Marks (out of 3)").fill("1")
+    jac.get_by_label("Reason (staff only)").fill("The blank cell had the answer in a comment.")
+    jac.locator("button:text-is('Save')").click()
+    flashed(page, "Question jac: 1 / 3")
+    assert "Changed since release" in page.inner_text("main") and "The student sees 2 / 5" in page.inner_text("main")
+    assert "The AI grader gave 0 / 3" in page.inner_text("main section[data-question=jac]")
+    page.goto(course_url(server, world, "/assignments/hw1"))
+    assert "Changed since release" in page.locator(f"tr[data-student='{STUDENT}']").inner_text()
+
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world, "/assignments/hw1"))
+    page.wait_for_selector("main section[data-question=dof] [data-my-request]")
+    dof = page.inner_text("main section[data-question=dof]")
+    assert "2 / 2" in dof and "Accepted" in dof and "Agreed: all six are there." in dof
+    assert "0 / 3" in page.inner_text("main section[data-question=jac]")    # not released yet
+    assert page.errors == []
 
 
 def test_connect_key_signs_in_a_notebook(page, server, world, client):
@@ -950,6 +997,7 @@ def test_instructor_creates_a_project_reviews_and_marks_it(page, server, world, 
     page.locator("main section[data-part=writeup]").get_by_label("Marks (out of 50)").fill("40")
     page.click("main button:text-is('Save marks')")
     flashed(page, "Marked: 85 / 100")
+    assert page.errors == [], page.errors
     page.go_back()
     page.wait_for_selector(f"tr[data-student='{STUDENT}']")
     confirm(page, "Release grades")

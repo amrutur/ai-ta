@@ -33,6 +33,7 @@ from v2.authz import (
     require_course_role,
     resolve_course_access,
 )
+from v2.grade_review import regrade_limit
 from v2.schemas import AnnouncementCreate, CourseUpdate, EnrollBody, JoinLinkSet, MemberSet, RosterImport
 from v2.store import Store, norm_email, utcnow
 
@@ -54,6 +55,7 @@ def _course_view(ch: str, course: dict, staff: bool = True) -> dict:
     out["links"] = course.get("links") or []
     out["announcements"] = course.get("announcements") or []
     out["environment"] = course.get("environment")
+    out["regrade_requests_per_question"] = regrade_limit(course)
     if staff:
         out["join"] = course.get("join")
         out["assessment_enabled"] = course.get("assessment_enabled", True)

@@ -56,7 +56,19 @@ export interface Submission {
     max: number;
     questions?: Record<string, { marks?: number; max?: number; feedback?: string }>;
   } | null;
+  regrade_requests?: RegradeRequest[];
+  regrade_limit?: number;
   [key: string]: unknown;
+}
+
+export interface RegradeRequest {
+  id: string;
+  question_id: string;
+  reason?: string;
+  status: 'open' | 'accepted' | 'declined' | string;
+  note?: string | null;
+  max?: number | null;
+  marks_after?: number | null;
 }
 
 const settings = ServerConnection.makeSettings();
@@ -126,6 +138,8 @@ export const api = {
   submit: (s: Scope, notebook: object) =>
     call<{ attempt?: number; blank?: string[] }>('submit', { ...s, notebook }),
   grade: (s: Scope) => call<{ submission: Submission | null }>('grade', s),
+  regrade: (s: Scope, questionId: string, reason: string) =>
+    call<RegradeRequest>('regrade', { ...s, question_id: questionId, reason }),
 
   authorStatus: (body: { server?: string; metadata_author?: AuthorLink | null; target?: Partial<Target> }) =>
     call<AuthorStatus>('author/status', body),

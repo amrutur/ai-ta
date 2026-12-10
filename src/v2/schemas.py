@@ -169,6 +169,8 @@ class CourseUpdate(BaseModel):
     assessment_enabled: bool | None = Field(
         default=None, description="Hidden per-turn assessment for analytics (default on)")
     environment: CourseEnvironment | None = Field(default=None, description="Send null to remove it")
+    regrade_requests_per_question: int | None = Field(
+        default=None, ge=0, le=5, description="Regrade requests a student may make per question; 0 turns them off")
 
 
 class JoinLinkSet(BaseModel):
@@ -363,6 +365,39 @@ class SubmissionCreate(BaseModel):
 class GradeRun(BaseModel):
     students: list[EmailStr] | None = Field(default=None, description="None = every submission")
     regrade: bool = False
+    questions: list[str] | None = Field(default=None, max_length=200,
+                                        description="Regrade only these questions (implies regrade)")
+    replace_overrides: bool = Field(default=False, description="Let the AI grade replace staff changes")
+
+
+class QuestionMark(BaseModel):
+    marks: float = Field(ge=0)
+    feedback: str | None = Field(default=None, max_length=20_000, description="None keeps the current feedback")
+    reason: str = Field(default="", max_length=2000, description="Kept in the audit trail, not shown to the student")
+
+
+class GradeAccept(BaseModel):
+    students: list[EmailStr] | None = Field(default=None, description="None = every graded submission")
+
+
+class RegradeRequestCreate(BaseModel):
+    question_id: str = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, v: str) -> str:
+        if len(v.strip()) < 10:
+            raise ValueError("say in a sentence or two why the mark should change")
+        return v.strip()
+
+
+class RegradeDecision(BaseModel):
+    decision: Literal["accept", "decline"]
+    marks: float | None = Field(default=None, ge=0, description="The new marks (accept)")
+    feedback: str | None = Field(default=None, max_length=20_000, description="New feedback; None keeps it")
+    note: str = Field(default="", max_length=2000, description="Shown to the student")
+    release: bool = Field(default=False, description="Instructors: release the changed grade at once")
 
 
 class GradeRelease(BaseModel):

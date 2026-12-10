@@ -297,6 +297,38 @@ def test_panel_signs_in_selects_asks_and_submits(monkeypatch):
     assert p.state == "signin" and not s.signed_in
 
 
+def test_panel_shows_regrades_and_sends_a_request(monkeypatch):
+    from aita import widget
+    monkeypatch.setattr(widget.Panel, "_run", lambda self, fn, *a: fn(*a))
+    s = FakeSession()
+    reqs = []
+    s.my_submission = lambda: {"status": "graded", "attempt": 1, "submitted_at": "now",
+                               "grade": {"total": 1, "max": 2, "questions": {"q1": {"marks": 1, "max": 2, "feedback": "Half."}}},
+                               "regrade_requests": list(reqs), "regrade_limit": 1}
+
+    def request_regrade(qid, reason):
+        reqs.append({"id": "r1", "question_id": qid, "reason": reason, "status": "open", "requested_at": None})
+        return reqs[-1]
+    s.request_regrade = request_regrade
+    p = widget.Panel(s)
+    assert p.grade["regrade_limit"] == 1 and p.grade["regrade_requests"] == []
+    p._on_msg(p, {"type": "regrade", "qid": "q1", "reason": "  "}, [])          # no reason: nothing sent
+    assert reqs == []
+    p._on_msg(p, {"type": "regrade", "qid": "q1", "reason": "Both parts are answered."}, [])
+    assert reqs[0]["reason"] == "Both parts are answered." and "Regrade request on q1 sent" in p.notice
+    assert p.grade["regrade_requests"][0]["status"] == "open"
+
+
+def test_session_and_api_send_a_regrade_request(monkeypatch):
+    from aita.api import Client
+    seen = {}
+    c = Client("https://s", token="t")
+    monkeypatch.setattr(c, "request", lambda method, path, **kw: seen.update(method=method, path=path, **kw) or {"id": "r"})
+    c.request_regrade("c1", "hw1", "q1", "Because.")
+    assert seen == {"method": "POST", "path": "/courses/c1/assignments/hw1/regrade-requests",
+                    "json": {"question_id": "q1", "reason": "Because."}}
+
+
 def test_panel_methods_do_not_shadow_the_widget_base():
     import anywidget
     from aita import widget

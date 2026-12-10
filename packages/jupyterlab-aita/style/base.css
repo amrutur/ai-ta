@@ -262,3 +262,19 @@
   font-family: var(--jp-code-font-family);
   font-size: var(--jp-code-font-size);
 }
+
+.aita-regrade {
+  margin: 4px 0 6px;
+}
+
+.aita-regrade textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.aita-note {
+  border-left: 3px solid var(--jp-border-color2);
+  padding-left: 6px;
+  margin: 2px 0;
+  white-space: pre-wrap;
+}

@@ -129,11 +129,46 @@ function render({ model, el: root }) {
     if (g && g.questions) {
       const ul = el("ul", { class: "aita-feedback" });
       for (const [qid, r] of Object.entries(g.questions)) {
-        ul.append(el("li", {}, el("b", {}, `${qid}: ${r.marks} / ${r.max}`), r.feedback ? textBlock(r.feedback, md) : null));
+        ul.append(el("li", {}, el("b", {}, `${qid}: ${r.marks} / ${r.max}`), r.feedback ? textBlock(r.feedback, md) : null,
+          regradeBlock(g, qid, state)));
       }
       root.append(ul);
     }
   };
+
+  // Regrade requests under a released question: earlier answers, and a
+  // short form while one is still allowed. The open form and its text
+  // survive redraws.
+  const regradeBlock = (g, qid, state) => {
+    const reqs = (g.regrade_requests || []).filter((r) => r.question_id === qid);
+    const box = el("div", { class: "aita-regrade" });
+    for (const r of reqs) {
+      const what = r.status === "open" ? "Regrade requested; waiting for an answer."
+        : r.status === "accepted" ? `Regrade accepted: ${r.marks_after} / ${r.max}${r.marks_after !== g.questions[qid].marks ? " (shown once released)" : ""}.`
+          : "Regrade declined.";
+      box.append(el("div", { class: "aita-muted" }, what), r.note ? el("div", { class: "aita-note" }, r.note) : null);
+    }
+    const allowed = !reqs.some((r) => r.status === "open") && reqs.length < (g.regrade_limit || 0);
+    if (!allowed) return reqs.length ? box : null;
+    if (openRegrade !== qid) {
+      box.append(el("button", { class: "aita-link", onclick: () => { openRegrade = qid; draw(); } }, "ask for a regrade"));
+      return box;
+    }
+    const why = el("textarea", { rows: "2", placeholder: "Why should the mark change?" });
+    why.value = regradeDraft;
+    why.addEventListener("input", () => { regradeDraft = why.value; });
+    why.addEventListener("keydown", (e) => e.stopPropagation());
+    const sendIt = () => {
+      const reason = why.value.trim();
+      if (reason && state === "ready") { send({ type: "regrade", qid, reason }); openRegrade = null; regradeDraft = ""; }
+    };
+    box.append(why, el("div", { class: "aita-row" },
+      el("button", { class: "aita-primary", onclick: sendIt }, "Send"),
+      el("button", { class: "aita-link", onclick: () => { openRegrade = null; draw(); } }, "cancel")));
+    return box;
+  };
+  let openRegrade = null;
+  let regradeDraft = "";
 
   for (const k of ["state", "title", "user", "signin_url", "user_code", "questions", "selected", "turns",
     "streaming", "notice", "error", "grade", "schedule"]) {

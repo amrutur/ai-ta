@@ -58,6 +58,7 @@ tutor:
 grading:
   field_chars: 60000           # question / rubric / answer per scoring prompt
   heartbeat_s: 15
+  regrade_requests_per_question: 1   # default per course; a course can change it (0 turns requests off)
 
 storage:
   max_assignment_bytes: 900000   # normalized assignment document (Firestore limit is 1 MiB)

@@ -182,3 +182,7 @@ class Session:
 
     def my_submission(self) -> dict | None:
         return self._need().my_submission(self.target.course, self.target.assignment)
+
+    def request_regrade(self, question_id: str, reason: str) -> dict:
+        """Ask for a regrade of one question once the grade is released."""
+        return self._need().request_regrade(self.target.course, self.target.assignment, question_id, reason)

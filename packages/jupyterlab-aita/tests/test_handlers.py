@@ -98,6 +98,12 @@ class FakeAita:
             self.submission = {"status": "submitted", "attempt": 1, "submitted_at": "2026-12-07T10:00:00Z",
                                "grade": None}
             return httpx.Response(200, json={"attempt": 1, "blank": ["q2"]})
+        if path == "/v2/courses/c1/assignments/hw1/regrade-requests" and method == "POST":
+            if not (self.submission or {}).get("grade"):
+                return httpx.Response(409, json={"detail": "You can ask for a regrade once your grade is released."})
+            req = {"id": "r1", "question_id": body["question_id"], "reason": body["reason"], "status": "open"}
+            self.submission.setdefault("regrade_requests", []).append(req)
+            return httpx.Response(201, json=req)
         if path == "/v2/courses/c1/assignments/hw1/submissions/me":
             if self.submission is None:
                 return httpx.Response(404, json={"detail": "No submission."})
@@ -274,6 +280,20 @@ async def test_submit_then_grade(fake, post):
     assert fake.sent[-1] == ("/v2/courses/c1/assignments/hw1/submissions",
                              {"client": "jupyterlab", "from_workspace": True})
     assert (await post("grade"))["submission"]["attempt"] == 1
+
+
+async def test_regrade_request_after_release(fake, post):
+    await post("signin", action="key", key="good-key")
+    await post("submit", notebook=stamped_nb())
+    code, body = await fails(post, "regrade", question_id="q1", reason=" ")
+    assert code == 400 and "why the mark" in json.dumps(body)
+    code, body = await fails(post, "regrade", question_id="q1", reason="Both parts are there.")
+    assert code == 409 and "released" in json.dumps(body)
+    fake.submission["grade"] = {"total": 1, "max": 5, "questions": {"q1": {"marks": 1, "max": 2, "feedback": ""}}}
+    r = await post("regrade", question_id="q1", reason="Both parts are there.")
+    assert r["status"] == "open" and fake.sent[-1] == (
+        "/v2/courses/c1/assignments/hw1/regrade-requests", {"question_id": "q1", "reason": "Both parts are there."})
+    assert (await post("grade"))["submission"]["regrade_requests"][0]["id"] == "r1"
 
 
 # -- cell to question ---------------------------------------------------------------

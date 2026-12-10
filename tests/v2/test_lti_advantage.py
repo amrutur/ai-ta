@@ -284,6 +284,28 @@ def test_release_posts_scores_and_withdrawal_clears_them(client, platform, reg, 
     assert len(lms.lineitems) == 1                     # the recorded column is reused
 
 
+def test_an_accepted_regrade_changes_the_lms_score(client, platform, reg, lms, course, fdb):
+    a = student(client, platform, "stu-1", "a@iisc.ac.in")
+    fdb.seed(f"courses/{CH}/assignments/{AID}/submissions/{a}", {
+        "student": a, "attempt": 1, "status": "graded",
+        "grade": {"total": 6.0, "max": 10.0, "raw_total": 6.0, "graded_at": "t", "attempt": 1, "released": False,
+                  "questions": {"q1": {"marks": 6.0, "max": 10.0, "feedback": "Partly.", "model": "m"}}}})
+    release(client)
+    lms.scores.clear()
+    r = client.post(f"/v2/courses/{CH}/assignments/{AID}/regrade-requests", headers=bearer(a),
+                    json={"question_id": "q1", "reason": "Part (b) is answered on the next page."})
+    assert r.status_code == 201, r.text
+    # Accepted by a TA: the LMS keeps the released score until the next release.
+    d = client.post(f"/v2/courses/{CH}/regrade-requests/{r.json()['id']}", headers=bearer("prof@iisc.ac.in"),
+                    json={"decision": "accept", "marks": 8})
+    assert d.status_code == 200, d.text
+    assert lms.scores == []
+    out = release(client)
+    assert out["released"] == [a] and out["lms"]["sent"] == [a]
+    [(_, body, _)] = lms.scores
+    assert body["scoreGiven"] == 8.0 and body["gradingProgress"] == "FullyGraded"
+
+
 def test_score_refused_as_not_newer_is_resent_after_a_second(client, platform, reg, lms, course, fdb,
                                                                monkeypatch):
     # Moodle keeps score timestamps to the second: a withdrawal right after the

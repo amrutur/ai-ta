@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
 from platform_config import get as cfg
-from v2 import project, schedule, usage
+from v2 import grade_review, project, schedule, usage
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role
 from v2.blobstore import BlobStorage, get_blob_storage
 from v2.llm import LLM, get_llm
@@ -243,20 +243,25 @@ async def set_marks(course_handle: str, assignment_id: str, student: str, body: 
                     _: CourseAccess = Depends(require_course_role("ta")),
                     principal: Principal = Depends(current_principal),
                     store: Store = Depends(get_store)):
-    """Marks and feedback for every part. A changed grade is unreleased until
-    the instructor releases grades again (which also updates the LMS)."""
+    """Marks and feedback for every part. Students keep seeing the released
+    marks until the instructor releases grades again (which also updates the
+    LMS). Changes to marked parts are audited."""
     doc = _project(await _assignment(store, course_handle, assignment_id, staff=True))
     email = norm_email(student)
     sub = await store.get_submission(course_handle, assignment_id, email)
     if sub is None:
         raise HTTPException(404, f"No submission from {email}.")
     grade = project.grade_from_marks(doc, sub, {k: v.model_dump() for k, v in body.parts.items()}, principal.email)
-    await store.update_submission(course_handle, assignment_id, email, {"grade": grade, "status": "graded"})
-    await store.put_v1_marks(course_handle, email, assignment_id, {
-        "total_marks": grade["total"], "max_marks": grade["max"], "graded_at": grade["graded_at"],
-        "grader_response": {pid: {"marks": r["marks"], "response": r["feedback"]} for pid, r in grade["questions"].items()},
-    })
+    old = sub.get("grade") if (sub.get("grade") or {}).get("attempt") == sub.get("attempt", 1) else None
+    audits = [grade_review.audit_entry(pid, (old or {}).get("questions", {}).get(pid) or {}, r, principal.email, "staff")
+              for pid, r in grade["questions"].items()
+              if old and {k: (old["questions"].get(pid) or {}).get(k) for k in ("marks", "feedback")}
+              != {k: r.get(k) for k in ("marks", "feedback")}]
+    grade["changed_at"] = grade["graded_at"]
+    grade["reviewed"] = {"by": principal.email, "at": grade["graded_at"]}
+    grade = grade_review.keep_release(grade, sub.get("grade"))
     course = await store.get_course(course_handle) or {}
+    await grade_review.save(store, course, course_handle, assignment_id, email, grade, audits)
     await store.log_event({
         "type": "grade", "org_id": usage.org_key(course), "course_handle": course_handle,
         "assignment_id": assignment_id, "student": email, "attempt": grade["attempt"], "total": grade["total"],

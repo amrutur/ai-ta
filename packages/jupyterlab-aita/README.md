@@ -17,6 +17,7 @@ Open a notebook downloaded from AI-TA. The panel reads the server, course and as
 - **Sign in** once: press *Sign in* and approve the link, or paste a *connect key* (from the course's assignment page in the AI-TA console, or the page your LMS showed). The sign-in is shared with `aita.panel()` in the same account (`~/.config/aita/credentials.json`) and lasts about 12 hours.
 - **Ask.** The panel switches to the question of the cell you are in; pick another question, or *General*, from the list at any time. Each message sends the notebook as it is on screen, unsaved edits included.
 - **Submit** sends the notebook for grading. Your grade and feedback appear under it once the instructor releases them (*refresh* checks again).
+- **Ask for a regrade** under a released question, with a sentence on why the mark should change. The answer appears in the same place. The course decides how many requests you get per question (usually one).
 
 Conversations are kept on the server, so they are the same in Colab (`aita.panel()`) and JupyterLab.
 
@@ -52,7 +53,7 @@ browser panel ──/aita/* (Jupyter auth)──▶ jupyterlab_aita server exten
 - Which question a cell belongs to: the cell stamps (`metadata.aita.item_id`) of a notebook downloaded from AI-TA, computed in the browser; for nbgrader, Otter and v1 notebooks, the server extension applies the `aita_format` readers (`POST /aita/items`).
 - Replies stream as NDJSON from `/v2/threads/{id}/messages` through `POST /aita/ask`, and are rendered with JupyterLab's markdown renderer (untrusted: sanitized; LaTeX typeset).
 
-Routes (all `POST`, JSON body `{metadata, target, ...}`): `status`, `signin` (`action`: `start` | `poll` | `key` | `cancel` | `signout`), `assignment`, `history`, `items`, `ask` (NDJSON), `submit`, `grade`; for author mode `author/status` and `author` (`action`: `check` | `preview` | `assist` | `upload`). AI-TA errors keep their status, with `{"message", "upstream_status"}`.
+Routes (all `POST`, JSON body `{metadata, target, ...}`): `status`, `signin` (`action`: `start` | `poll` | `key` | `cancel` | `signout`), `assignment`, `history`, `items`, `ask` (NDJSON), `submit`, `grade`, `regrade` (`question_id`, `reason`); for author mode `author/status` and `author` (`action`: `check` | `preview` | `assist` | `upload`). AI-TA errors keep their status, with `{"message", "upstream_status"}`.
 
 ## Development
 

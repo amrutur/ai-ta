@@ -16,7 +16,7 @@ import re
 from aita_format import Assignment, Question
 
 from platform_config import get as cfg
-from v2 import schedule, usage
+from v2 import usage
 from v2.llm import LLM, Retriever
 from v2.store import Store, utcnow
 
@@ -88,30 +88,37 @@ async def grade_question(llm: LLM, retriever: Retriever, store: Store, course: d
 
 
 async def grade_submission(llm: LLM, retriever: Retriever, store: Store, course: dict, ch: str,
-                           aid: str, assignment: Assignment, submission: dict, grader: str) -> dict:
-    """Grade every question, store the result, mirror it to v1, log the event."""
+                           aid: str, assignment: Assignment, submission: dict, grader: str,
+                           questions: list[str] | None = None, replace_overrides: bool = False) -> dict:
+    """Grade every question (or only *questions*), merge with the previous
+    grade (staff changes survive unless *replace_overrides*), store the
+    result, mirror it to v1, log the event."""
+    from v2 import grade_review
     student = submission["student"]
     answers = submission.get("responses") or {}
+    old = submission.get("grade")
+    if old and old.get("attempt") != submission.get("attempt", 1):
+        # A new attempt is graded whole: staff changes were for the old answers.
+        old = {k: v for k, v in old.items() if k in ("released", "released_at", "published")} | {"questions": {}}
+    if not (old and old.get("questions")):
+        questions = None
+    todo = [q for q in assignment.questions if questions is None or q.id in questions]
     results = await asyncio.gather(*(
-        grade_question(llm, retriever, store, course, ch, student, q, answers.get(q.id))
-        for q in assignment.questions))
-    per_q = {q.id: r for q, r in zip(assignment.questions, results, strict=True)}
-    errors = [qid for qid, r in per_q.items() if r.get("error")]
+        grade_question(llm, retriever, store, course, ch, student, q, answers.get(q.id)) for q in todo))
+    per_q = {q.id: r for q, r in zip(todo, results, strict=True)}
     now = utcnow()
-    raw = sum(r["marks"] for r in per_q.values())
     late = submission.get("late")
     grade = {
-        "total": schedule.apply_penalty(raw, late), "max": assignment.total_points,
-        "raw_total": raw, "late_penalty_percent": (late or {}).get("penalty_percent") or 0,
+        "max": assignment.total_points, "late_penalty_percent": (late or {}).get("penalty_percent") or 0,
         "questions": per_q, "graded_at": now, "graded_by": grader,
-        "attempt": submission.get("attempt", 1), "released": False, "errors": errors,
+        "attempt": submission.get("attempt", 1), "released": False,
     }
-    await store.update_submission(ch, aid, student, {
-        "grade": grade, "status": "grading_error" if errors else "graded"})
-    await store.put_v1_marks(ch, student, aid, {
-        "total_marks": grade["total"], "max_marks": grade["max"], "graded_at": now,
-        "grader_response": {qid: {"marks": r["marks"], "response": r["feedback"]} for qid, r in per_q.items()},
-    })
+    grade, audits = grade_review.merge_rerun(old, grade, grader, replace_overrides)
+    # Drop entries for questions no longer in the assignment, keep its order.
+    grade["questions"] = {q.id: grade["questions"][q.id] for q in assignment.questions if q.id in grade["questions"]}
+    grade = grade_review.recompute(grade)
+    errors = grade["errors"]
+    await grade_review.save(store, course, ch, aid, student, grade, audits)
     await store.log_event({
         "type": "grade", "org_id": usage.org_key(course), "course_handle": ch, "assignment_id": aid,
         "student": student, "attempt": grade["attempt"], "total": grade["total"], "max": grade["max"],

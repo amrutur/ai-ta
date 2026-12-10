@@ -112,6 +112,10 @@ class Panel(anywidget.AnyWidget):
             self._run(self._submit, nb)
         elif kind == "refresh":
             self._run(self._load_grade)
+        elif kind == "regrade" and self.state == "ready":
+            qid, reason = msg.get("qid") or "", (msg.get("reason") or "").strip()
+            if qid and reason:
+                self._run(self._regrade, qid, reason)
 
     def _stale_notice(self, nb) -> None:
         if nb is None:
@@ -181,9 +185,17 @@ class Panel(anywidget.AnyWidget):
             self.state = "ready"
         self._load_grade()
 
+    def _regrade(self, qid: str, reason: str) -> None:
+        self.session.request_regrade(qid, reason)
+        self.notice = f"Regrade request on {qid} sent. The answer appears here; press refresh to check."
+        self._load_grade()
+
     def _load_grade(self) -> None:
         sub = self.session.my_submission()
         self.grade = {} if sub is None else {
             "status": sub.get("status"), "attempt": sub.get("attempt"), "submitted_at": str(sub.get("submitted_at")),
             **({"total": sub["grade"]["total"], "max": sub["grade"]["max"],
-                "questions": sub["grade"].get("questions", {})} if sub.get("grade") else {})}
+                "questions": sub["grade"].get("questions", {}),
+                "regrade_requests": [{k: (str(v) if k.endswith("_at") and v is not None else v) for k, v in r.items()}
+                                     for r in sub.get("regrade_requests") or []],
+                "regrade_limit": sub.get("regrade_limit") or 0} if sub.get("grade") else {})}

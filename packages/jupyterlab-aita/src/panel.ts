@@ -60,6 +60,8 @@ export class TutorPanel extends Widget {
   private streamTimer = 0;
   private logRenderers: IRenderMime.IRenderer[] = [];
   private gradeRenderers: IRenderMime.IRenderer[] = [];
+  private regradeOpen: string | null = null;
+  private regradeDraft = '';
   private streamRenderer: IRenderMime.IRenderer | null = null;
 
   // DOM
@@ -809,9 +811,85 @@ export class TutorPanel extends Widget {
           li.append(body);
           void this.markdown(body, r.feedback, this.gradeRenderers);
         }
+        const rg = this.regradeBlock(g, qid, r.marks);
+        if (rg) {
+          li.append(rg);
+        }
         ul.append(li);
       }
       this.gradeEl.append(ul);
+    }
+  }
+
+  /**
+   * Under a released question: earlier regrade requests with their answers,
+   * and "ask for a regrade" while one is still allowed (phase 8b).
+   */
+  private regradeBlock(g: Submission, qid: string, marks?: number): HTMLElement | null {
+    const reqs = (g.regrade_requests ?? []).filter(r => r.question_id === qid);
+    const box = el('div', { class: 'aita-regrade' });
+    for (const r of reqs) {
+      const what =
+        r.status === 'open'
+          ? 'Regrade requested; waiting for an answer.'
+          : r.status === 'accepted'
+            ? `Regrade accepted: ${r.marks_after} / ${r.max}` +
+              (r.marks_after !== marks ? ' (shown once released).' : '.')
+            : 'Regrade declined.';
+      box.append(el('div', { class: 'aita-muted' }, what));
+      if (r.note) {
+        box.append(el('div', { class: 'aita-note' }, r.note));
+      }
+    }
+    const allowed =
+      !reqs.some(r => r.status === 'open') && reqs.length < (g.regrade_limit ?? 0);
+    if (!allowed) {
+      return reqs.length ? box : null;
+    }
+    if (this.regradeOpen !== qid) {
+      const ask = el('button', { class: 'aita-linkbtn' }, 'ask for a regrade');
+      ask.addEventListener('click', () => {
+        this.regradeOpen = qid;
+        this.regradeDraft = '';
+        this.renderGrade();
+      });
+      box.append(ask);
+      return box;
+    }
+    const why = el('textarea', {
+      class: 'aita-regrade-input',
+      rows: '2',
+      placeholder: 'Why should the mark change?'
+    });
+    why.value = this.regradeDraft;
+    why.addEventListener('input', () => {
+      this.regradeDraft = why.value;
+    });
+    why.addEventListener('keydown', e => e.stopPropagation());
+    const sendBtn = el('button', { class: 'aita-primary' }, 'Send');
+    const cancel = el('button', { class: 'aita-linkbtn' }, 'cancel');
+    cancel.addEventListener('click', () => {
+      this.regradeOpen = null;
+      this.renderGrade();
+    });
+    sendBtn.addEventListener('click', () => void this.sendRegrade(qid, why.value.trim()));
+    box.append(why, el('div', { class: 'aita-row' }, sendBtn, cancel));
+    window.setTimeout(() => why.focus(), 0);
+    return box;
+  }
+
+  private async sendRegrade(qid: string, reason: string): Promise<void> {
+    if (!reason || !this.scope) {
+      return;
+    }
+    try {
+      await api.regrade(this.scope, qid, reason);
+      this.regradeOpen = null;
+      this.regradeDraft = '';
+      this.setNotice(`Regrade request on ${qid} sent. The answer appears here; press refresh to check.`);
+      await this.loadGrade();
+    } catch (e) {
+      this.fail(e);
     }
   }
 

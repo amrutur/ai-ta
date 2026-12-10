@@ -46,3 +46,7 @@
 .aita-panel .aita-link { background: none; border: none; color: var(--aita-link); padding: 0 4px; text-decoration: underline; }
 .aita-signin p { margin: 4px 0 8px; }
 .aita-schedule { color: #555; font-size: 0.9em; margin: 0 0 6px; }
+.aita-regrade { margin: 4px 0 6px; }
+.aita-regrade textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.aita-muted { color: var(--aita-muted); font-size: 0.9em; }
+.aita-note { border-left: 3px solid var(--aita-border); padding-left: 6px; margin: 2px 0; white-space: pre-wrap; }

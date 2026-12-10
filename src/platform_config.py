@@ -76,6 +76,7 @@ class Tutor(_Section):
 class Grading(_Section):
     field_chars: int = Field(gt=0)
     heartbeat_s: float = Field(gt=0)
+    regrade_requests_per_question: int = Field(default=1, ge=0, le=5)
 
 
 class Storage(_Section):

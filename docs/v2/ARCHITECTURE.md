@@ -299,7 +299,7 @@ The server URL and course id come from notebook metadata (`metadata.aita = {serv
 - **The panel** (TypeScript, prebuilt labextension) sits in the right sidebar and follows `INotebookTracker`. For a stamped notebook it maps the active cell to its question from the cell stamps, in the browser; an unstamped cell belongs to the item above it, and the preamble and epilogue go to *General*. Each message and each submission sends the live notebook model (`model.toJSON()`), unsaved edits included. Replies render with JupyterLab's markdown renderer as untrusted content (sanitized, LaTeX typeset), and a streamed reply re-renders about every 120 ms.
 - **A Jupyter server extension** (`jupyterlab_aita`, routes under `<base_url>/aita/`, behind the Jupyter login) makes every AI-TA call through `aita.Session`. The browser therefore never calls the AI-TA server: the server needs no CORS, and JupyterLab shares the token cache, the incremental workspace sync and the output trimming with the Colab panel. The extension also maps nbgrader, Otter and v1 notebooks to questions with the `aita_format` readers (`POST /aita/items`, by cell position, because JupyterLab invents cell ids for older notebooks).
 
-The target is resolved in this order: the notebook's `metadata.aita`, then the panel settings (`jupyterlab-aita:plugin`, which a hub sets in `overrides.json`), then `AITA_SERVER` / `AITA_COURSE` / `AITA_ASSIGNMENT`. Regrade requests are not in the panel yet (8b).
+The target is resolved in this order: the notebook's `metadata.aita`, then the panel settings (`jupyterlab-aita:plugin`, which a hub sets in `overrides.json`), then `AITA_SERVER` / `AITA_COURSE` / `AITA_ASSIGNMENT`. Under each released question the panel shows earlier regrade requests and their answers, and *ask for a regrade* while one is allowed (extension route `/aita/regrade`; §9.6).
 
 **As built (phase 7, step 3): author mode, for instructors.**
 - **When it applies.** The panel switches to author mode for a notebook that names no assignment: no `metadata.aita` stamp, and no target from the settings or the environment. Typically this is the instructor's own source notebook.
@@ -345,6 +345,8 @@ A per-question compatibility shim (`ta.show_teaching_assist_button(...)`) is kep
 Server additions made for the client:
 - The stamped notebook's `metadata.aita` names the `server`.
 - A message that carries a workspace sync returns `workspace_rev` in its `start` event, so the next sync builds on it.
+
+Since phase 8b the panel also lists regrade requests under each released question and offers *ask for a regrade* (`Session.request_regrade`, `Client.request_regrade`; §9.6).
 
 The panel follows the notebook's theme (JupyterLab and VS Code CSS variables). It renders markdown with raw HTML shown as text, and with only http(s) and mailto links. Network calls run on a worker thread; the notebook is read on the kernel's main thread, because Colab answers `get_ipynb` only there.
 
@@ -448,7 +450,7 @@ Stream protocol (`application/x-ndjson`): `start {thread_id, turn}`, then `heart
 - `POST /v2/courses/{ch}/assignments/{aid}/submissions` `{notebook}`: the server extracts the student's answer to every question with `extract_responses` and stores it at `courses/{ch}/assignments/{aid}/submissions/{email}`, with the attempt number, answered and blank questions, and the notebook hash. Closed assignments refuse student submissions.
 - `POST .../grade` `{students?, regrade}` (TA+): grades each submission in an independent task and streams NDJSON progress, as v1 `/grade_notebook` does. Each question uses the existing q&a scoring prompt (`SCORING_QA_PROMPT` or the course override) with v1's prompt layout and "total marks" parsing. Calls go through the v2 LLM seam ("scoring" role), so they fail over and are metered. Marks are clamped to the question's points. Blank answers score 0 without a model call. Per-question failures are recorded with a public message.
 - Results go to the submission's `grade`, are mirrored to v1's `Students/{email}/Notebooks/{aid}` marks document (without creating an implicit v1 membership), and are logged as a `grade` interaction event.
-- `POST .../grades/release` (instructor): students see their grade and feedback only after release (`GET .../submissions/me`). Phase 6 also pushes released grades to AGS: `scoreGiven`, `scoreMaximum`, `activityProgress: Completed`, and `gradingProgress: PendingManual` until release, then `FullyGraded`.
+- `POST .../grades/release` (instructor): students see their grade and feedback only after release (`GET .../submissions/me`). Release stores a copy of the grade that students and the LMS read; staff changes after it wait for the next release (§9.6). Phase 6 also pushes released grades to AGS: `scoreGiven`, `scoreMaximum`, `activityProgress: Completed`, and `gradingProgress: PendingManual` until release, then `FullyGraded`.
 
 ### 9.4 Assignment kinds and dates (phase 8d, as built)
 
@@ -483,6 +485,25 @@ A **project** is a fourth kind of assignment, for open-ended work with no notebo
 - **Marks:** `PUT …/submissions/{student}/marks` (TA or instructor) takes marks and feedback for every part. Each part's marks must be at most its points. The late penalty applies as in §9.4. The grade has the same shape as a notebook grade, with parts as questions, and it is mirrored to v1. Changing marks unreleases the grade until the instructor releases again, which also updates the LMS.
 - **Tutor:** on by default. For a project, the system prompt says the work is open-ended: help with planning, methods, errors and judging results, but don't write the student's code or write-up and don't predict marks. A thread may be about the whole project or one part. In the console, students ask from the project page, and every student conversation page now has a message box. The panels show "Project: hand in the write-up and repository on the AI-TA web page."
 
+### 9.6 Grade review and regrades (phase 8b, as built)
+
+`src/v2/grade_review.py` holds the rules, `src/v2/routes_submissions.py` the staff endpoints and `src/v2/routes_regrades.py` the requests.
+
+- **The AI grade stays beside a change.** `PUT …/submissions/{student}/grade/questions/{qid}` `{marks, feedback?, reason?}` (TA or instructor) sets one question's marks and feedback. The AI's own result moves to `questions[qid].ai`, and `questions[qid].override = {by, at, source, reason}`. `DELETE` on the same path brings the AI result back. Marks above the question's points answer 422. Totals and the late penalty are recomputed, and the v1 marks mirror follows.
+- **Reruns keep staff changes.** `POST …/grade` takes `questions` (regrade only those answers; implies `regrade`) and `replace_overrides`. A rerun updates `ai` under a staff change and leaves the change in place, unless `replace_overrides`, which is audited as `ai_replaced`. Questions a partial run didn't grade keep their entries. A new attempt is graded whole, and staff changes for the old answers are dropped. The console offers *Regrade all*, *Regrade with the AI* for one student, and *Regrade this answer*.
+- **Accept AI grades in bulk:** `POST …/grades/accept {students?}` marks graded submissions as reviewed (`grade.reviewed = {by, at}`). Grades with grading errors are left out and listed. Each submission's review state is `ai`, `reviewed` or `changed`.
+- **Audit trail:** every change appends `{at, by, question_id, old {marks, feedback}, new, source, reason}` to the submission's `grade_audit` subcollection and logs a `grade_change` event. Sources: `staff`, `regrade_request`, `undo`, `ai_replaced`. Project marks (`PUT …/marks`) audit the parts they change. The staff submission view returns the trail as `audit`.
+- **Release copies the grade.** Students, the panels and the LMS read `grade.published`, a copy taken at release. Later changes (by hand, by a rerun of the grader or by an accepted regrade) don't reach them until the instructor releases again. Such a grade shows as *changed since release*. Release now covers those grades too: it refreshes the copy and sends the new score to the LMS. Withdrawal clears the copy. Grades released before 8b have no copy and show their live state until the next change. This replaces the earlier rules that a rerun or new project marks withdrew a released grade.
+- **Regrade requests (students).** `POST …/assignments/{aid}/regrade-requests` `{question_id, reason}` is allowed only on a released grade and only for students. The reason must be at least 10 characters. A student gets `regrade_requests_per_question` requests per question: a course setting (0–5, where 0 turns requests off), defaulting to `grading.regrade_requests_per_question` (1). A student can't ask again while a request on that question is waiting. The request id is a hash of (assignment, student, question, n), created atomically, so a double click can't make two. `GET …/submissions/me` adds `regrade_requests` (status, note, marks before and after) and `regrade_limit` once a grade is shown.
+- **The queue (staff).** `GET /v2/courses/{ch}/regrade-requests?status=open|accepted|declined|all&assignment_id=` lists requests. `POST /v2/courses/{ch}/regrade-requests/{rid}` `{decision: accept|decline, marks?, feedback?, note, release?}` answers one: TA or instructor; `release` is for instructors only. Accepting changes the question like a staff change, with source `regrade_request` and the request id in the audit. The student sees the decision and note at once. The new marks reach the student and the LMS at the next release, or at once with `release: true`. A request can be answered only once.
+- **Console:**
+  - The course has a *Regrades* tab, with the waiting requests (or all of them) linking to the submission.
+  - The submissions table shows the review state, *changed since release* and waiting requests. It also has *Accept N AI grades* and a *Release grades* count that includes changed grades.
+  - The submission page shows, per question, the AI's result beside a change, *Change the marks*, *Back to the AI grade*, *Regrade this answer* and the requests on that question with accept or decline forms. It also has the history table.
+  - Students get *Ask for a regrade* under each released question or project part, with the answers to earlier requests.
+  - Settings has *Regrade requests per question*.
+- **Panels:** both panels list requests under each released question and offer *ask for a regrade*, through `Session.request_regrade` in `aita-client` and `/aita/regrade` in `jupyterlab-aita`.
+
 ## 10. Usage, quotas and payments
 
 - **Usage ledger:** every v2 LLM call (tutor, assessment, grading) appends `{ts, org_id, course_handle, user, purpose, role, model, input_tokens, output_tokens, cached_tokens, thoughts_tokens, total_tokens}` to `usage_events` (with `expire_at` for a 400-day TTL). It also increments `usage_daily/{org}_{yyyymmdd}` and `usage_monthly/{org}_{yyyymm}`, each broken down `by_course` and `by_purpose`. `total_tokens` includes thinking tokens, which are billed as output. Courses without an org are accounted under `_unassigned`. Reports: `GET /v2/orgs/{org}/usage?month=` (org admin), `GET /v2/platform/usage?month=` (platform admin).
@@ -509,8 +530,10 @@ lti_states/{state}                      nonce, issuer, reg_id, target_link_uri, 
 lti_nonces/{hash}                       expires_at   (single-use launch nonces; Firestore TTL)
 device_codes/{device_code}              user_code, status, email, expires_at (TTL)
 threads/{tid}, threads/{tid}/turns/{n} see §9.1
-courses/{ch}/assignments/{aid}/submissions/{email}   responses, attempt, status, grade {total, max, questions, released}, lms_sync; projects: project {repo, writeup}, review (§9.5)
-interaction_events/{auto}               append-only log: tutor_turn, tutor_error, submission, grade, grade_release (§14; exported to BigQuery later)
+courses/{ch}/assignments/{aid}/submissions/{email}   responses, attempt, status, grade {total, max, questions, released, published, reviewed}, lms_sync; projects: project {repo, writeup}, review (§9.5)
+courses/{ch}/assignments/{aid}/submissions/{email}/grade_audit/{auto}   at, by, question_id, old, new, source, reason (§9.6)
+courses/{ch}/regrade_requests/{rid}     assignment_id, student, question_id, n, reason, status (open|accepted|declined), marks_before/after, note, decided_by/at (§9.6)
+interaction_events/{auto}               append-only log: tutor_turn, tutor_error, submission, grade, grade_release, grade_change, grades_accepted, regrade_request, regrade_decision (§14; exported to BigQuery later)
 usage_events/{auto}                     see §10 (TTL 400 days via expire_at)
 usage_daily/{org}_{yyyymmdd}            rolled-up counters (by_course, by_purpose)
 usage_monthly/{org}_{yyyymm}            same, read by the quota check

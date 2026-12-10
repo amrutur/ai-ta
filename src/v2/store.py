@@ -424,6 +424,43 @@ class Store:
     async def list_submissions(self, ch: str, aid: str) -> list[dict]:
         return [s.to_dict() async for s in self._assignment(ch, aid).collection("submissions").stream()]
 
+    async def add_grade_audit(self, ch: str, aid: str, email: str, entry: dict) -> None:
+        await self._submission(ch, aid, email).collection("grade_audit").add(entry)
+
+    async def list_grade_audit(self, ch: str, aid: str, email: str) -> list[dict]:
+        rows = [s.to_dict() async for s in self._submission(ch, aid, email).collection("grade_audit").stream()]
+        return sorted(rows, key=lambda r: r.get("at") or 0)
+
+    # -- regrade requests (ARCHITECTURE §9.6) ------------------------------------
+
+    def _regrade(self, ch: str, rid: str):
+        return self._course(ch).collection("regrade_requests").document(rid)
+
+    async def create_regrade_request(self, ch: str, rid: str, data: dict) -> bool:
+        """False when a request with this id exists (atomic create)."""
+        try:
+            await self._regrade(ch, rid).create(data)
+        except Exception as e:  # google.api_core.exceptions.AlreadyExists / Conflict
+            if type(e).__name__ in ("AlreadyExists", "Conflict"):
+                return False
+            raise
+        return True
+
+    async def get_regrade_request(self, ch: str, rid: str) -> dict | None:
+        return await self._get(self._regrade(ch, rid))
+
+    async def update_regrade_request(self, ch: str, rid: str, fields: dict) -> None:
+        await self._regrade(ch, rid).set(fields, merge=list(fields))
+
+    async def list_regrade_requests(self, ch: str, assignment_id: str | None = None,
+                                    student: str | None = None, status: str | None = None) -> list[dict]:
+        q = self._course(ch).collection("regrade_requests")
+        for field, value in (("assignment_id", assignment_id), ("student", norm_email(student) if student else None),
+                             ("status", status)):
+            if value is not None:
+                q = self._where(q, field, "==", value)
+        return [{**s.to_dict(), "id": s.id} async for s in q.stream()]
+
     async def put_v1_marks(self, ch: str, email: str, nb_id: str, data: dict) -> None:
         """Mirror a grade into v1's marks location so v1 dashboards show it.
 
