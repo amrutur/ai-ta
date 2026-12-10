@@ -172,7 +172,7 @@ code.copyable { word-break: break-all; padding: .3rem .5rem; border: 1px solid v
 .prose { line-height: 1.55; max-width: 48rem; }
 .prose > :first-child { margin-top: 0; }
 .prose > :last-child { margin-bottom: 0; }
-.prose pre, pre.log, .question pre { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: .6rem .8rem; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+.prose pre, pre.log, .question pre, pre.commands { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: .6rem .8rem; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 .prose code { background: var(--panel); border-radius: 4px; padding: 0 .25rem; }
 .prose pre code { background: none; padding: 0; }
 .prose blockquote { margin: .5rem 0; padding-left: .8rem; border-left: 3px solid var(--border); color: var(--muted); }
@@ -203,3 +203,4 @@ ul.plain { list-style: none; padding: 0; margin: .5rem 0 1rem; line-height: 1.7;
 .turn[data-live] { max-width: 48rem; margin: .8rem 0; }
 details[data-new-project] > summary { cursor: pointer; font-weight: 600; margin-bottom: .6rem; }
 .box > h2:first-child { margin-top: 0; }
+textarea.mono, pre.commands { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem; }

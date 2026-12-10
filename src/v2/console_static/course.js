@@ -172,6 +172,8 @@ async function overviewView(ctx, c, role) {
       h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, l.label)))));
   }
 
+  if (c.environment) out.push(...setupBox(c.environment));
+
   if (role === 'student') out.push(h('h2', {}, 'Assignments'), await myAssignments(ch));
   out.push(h('h2', {}, 'Announcements'), status);
   if (instructor) {
@@ -437,6 +439,8 @@ async function settingsView(ctx, c) {
       h('label', { class: 'check' }, assess, " Keep progress notes on each student's conversations (staff only)"),
       h('div', { class: 'actions' }, actionButton('Save settings', save, { kind: 'primary', status })))];
 
+  out.push(...environmentForm(ctx, c));
+
   const lti = await api(`${apiCourse(ch)}/lti`).catch(() => null);
   if (lti && lti.contexts.length) {
     out.push(h('h2', {}, 'LMS'), table([
@@ -450,6 +454,99 @@ async function settingsView(ctx, c) {
     }, { status })));
   }
   return out;
+}
+
+// ------------------------------------------------------------------ Python environment (8e)
+
+/** The conda environment's name, from the `name:` line of an environment.yml. */
+function envName(env) {
+  const m = /^name:\s*([^\s#]+)/m.exec(env.file || '');
+  return m ? m[1] : env.kernel_name;
+}
+
+function setupCommands(env) {
+  const display = env.display_name || env.kernel_name;
+  if (env.file_name === 'requirements.txt') {
+    return [
+      `python -m venv ${env.kernel_name}-env`,
+      `source ${env.kernel_name}-env/bin/activate      # Windows: ${env.kernel_name}-env\\Scripts\\activate`,
+      'pip install -r requirements.txt ipykernel jupyterlab jupyterlab-aita',
+      `python -m ipykernel install --user --name ${env.kernel_name} --display-name "${display}"`,
+      'jupyter lab',
+    ].join('\n');
+  }
+  return [
+    'conda env create -f environment.yml',
+    `conda activate ${envName(env)}`,
+    `python -m ipykernel install --user --name ${env.kernel_name} --display-name "${display}"`,
+    'jupyter lab',
+  ].join('\n');
+}
+
+/** "Setting up" on the course page: the kernel, the file and the commands. */
+function setupBox(env) {
+  const display = env.display_name || env.kernel_name;
+  const out = [h('h2', {}, 'Setting up')];
+  out.push(h('p', {}, 'The notebooks run in the course environment, ', h('strong', {}, display),
+    ` (kernel ${env.kernel_name}). `,
+    env.setup_url ? ['Follow ', h('a', { href: env.setup_url, target: '_blank', rel: 'noopener noreferrer' }, 'the setup instructions'), ', or in short:'] : 'To set it up on your computer:'));
+  if (env.file) {
+    const url = URL.createObjectURL(new Blob([env.file], { type: 'text/plain' }));
+    out.push(h('p', {}, h('a', { class: 'button', href: url, download: env.file_name || 'environment.yml' }, `Download ${env.file_name || 'environment.yml'}`)));
+  }
+  out.push(h('pre', { class: 'commands' }, setupCommands(env)));
+  out.push(h('p', { class: 'muted small' }, 'Then open the notebook from the course and choose the ', h('strong', {}, display),
+    ' kernel if JupyterLab asks. ',
+    env.colab_packages ? 'In Google Colab, run the first cell of the notebook: it installs what the course needs and opens the tutor panel.' : ''));
+  return out;
+}
+
+/** Settings: the course environment. */
+function environmentForm(ctx, c) {
+  const ch = c.course_handle;
+  const env = c.environment || {};
+  const status = statusLine();
+  const kernel = field('Kernel name', { maxlength: 64, value: env.kernel_name || '', placeholder: 'cp260', pattern: '[a-z0-9][a-z0-9._\\-]*' },
+    'Lowercase, as in ipykernel install --name. Released notebooks ask JupyterLab for this kernel.');
+  const display = field('Shown as', { maxlength: 100, value: env.display_name || '', placeholder: 'CP260 (2027)' });
+  const fileName = field('File', { tag: 'select', value: env.file_name || 'environment.yml',
+    options: [['environment.yml', 'environment.yml (conda)'], ['requirements.txt', 'requirements.txt (pip)']] });
+  const file = field('Contents', { tag: 'textarea', rows: 8, maxlength: 50000, value: env.file || '', class: 'mono' },
+    'Students download it from the course page.');
+  const pick = h('input', { type: 'file', accept: '.yml,.yaml,.txt', 'aria-label': 'Load the file' });
+  pick.addEventListener('change', async () => {
+    const f = pick.files[0];
+    if (!f) return;
+    file.input.value = await f.text();
+    fileName.input.value = /\.txt$/i.test(f.name) ? 'requirements.txt' : 'environment.yml';
+  });
+  const url = field('Setup instructions', { value: env.setup_url || '', placeholder: 'https://github.com/…/starter' },
+    'A link students follow, such as the course starter repository.');
+  const colab = h('input', { type: 'checkbox', id: 'env-colab', checked: Array.isArray(env.colab_packages) });
+  const pkgs = field('Colab packages', { tag: 'textarea', rows: 3, value: (env.colab_packages || []).join('\n'), placeholder: 'filterpy>=1.4.5\nopen3d' },
+    "One per line, as for pip. Colab already has numpy, scipy, pandas, matplotlib and OpenCV.");
+  const save = async () => {
+    if (!kernel.input.value.trim()) throw new Error('Give the kernel name first.');
+    await api(apiCourse(ch), { method: 'PATCH', body: { environment: {
+      kernel_name: kernel.input.value.trim(), display_name: display.input.value.trim(),
+      file_name: fileName.input.value, file: file.input.value, setup_url: url.input.value.trim(),
+      colab_packages: colab.checked ? pkgs.input.value.split('\n').map((x) => x.trim()).filter(Boolean) : null,
+    } } });
+    ctx.refresh('Environment saved. Notebooks students download from now on use it.');
+  };
+  const remove = async () => {
+    await api(apiCourse(ch), { method: 'PATCH', body: { environment: null } });
+    ctx.refresh('Environment removed.');
+  };
+  return [h('h2', {}, 'Python environment'),
+    h('p', { class: 'muted' }, 'Notebooks students download name this kernel, and the course page shows how to set it up.'),
+    status,
+    h('form', { class: 'stack-form', 'data-environment': '', onsubmit: (e) => e.preventDefault() },
+      kernel.el, display.el, fileName.el, file.el, h('div', { class: 'field' }, pick), url.el,
+      h('label', { class: 'check' }, colab, ' Add a Colab setup cell to notebooks (installs the tutor panel and these packages; does nothing outside Colab)'),
+      pkgs.el,
+      h('div', { class: 'actions' }, actionButton('Save environment', save, { kind: 'primary', status }),
+        c.environment && actionButton('Remove', remove, { kind: 'danger', confirm: 'Remove the course environment? Notebooks go back to the kernel they were uploaded with.', status })))];
 }
 
 // ------------------------------------------------------------------ one assignment

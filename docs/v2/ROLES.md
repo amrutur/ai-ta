@@ -32,7 +32,7 @@ How to get a token for the API (all roles): the device sign-in in `docs/DEPLOYME
 | Change the clients | Done | `packages/aita-client` (Colab, Jupyter, VS Code), `packages/jupyterlab-aita` (JupyterLab panel) |
 | Run the tests | Done | `pytest tests/`, package tests, `jlpm test`, Galata (see each package README); CI runs all of them |
 | Try the server against a real LMS | Done | `docs/v2/MOODLE_DEV.md` (Moodle in Docker, locally or through ngrok to staging) |
-| Release the client packages to PyPI | Built (8f); first release waits for the PyPI setup | A `clients-vX.Y.Z` tag builds, tests and publishes all three packages (DEPLOYMENT.md, "Releasing the notebook clients"). Old clients get a message telling them to upgrade |
+| Release the client packages to PyPI | Done (8f); 0.1.0 published 2026-12-10 | A `clients-vX.Y.Z` tag builds, tests and publishes all three packages (DEPLOYMENT.md, "Releasing the notebook clients"). Old clients get a message telling them to upgrade |
 
 The developer has no runtime privileges: deployment and data belong to the deployer.
 
@@ -104,7 +104,7 @@ TAs can see members, submissions and students' conversations, and can run the gr
 | Enrol students: roster CSV, approve requests | Done | Console: *Course → Members* (approve one or all, import a roster, remove) |
 | Share a join link for the course | Done | Console: *Course → Members*. Following the link creates an enrolment request (or enrols directly in open mode). It can be turned off or replaced; once a course has one, joining needs it |
 | Enrol students from the LMS | Done | Students are added on first launch; `POST /v2/courses/{ch}/lti/roster-sync` syncs the whole class list |
-| Define the course's Python environment | Planned (8e) | See §6 |
+| Define the course's Python environment | Done (8e, 2026-12-10) | Console: *Course → Settings → Python environment*. See §6 |
 
 ### 4.2 Writing assignments
 
@@ -169,7 +169,7 @@ An assignment is a Jupyter notebook in one of three formats: nbgrader, Otter-Gra
 
 ---
 
-## 6. Python environments (planned, phase 8e)
+## 6. Python environments (phase 8e)
 
 **What happens today.** AI-TA does not manage Python environments. A notebook names its kernel in `metadata.kernelspec` (for example `cp220_2025`, shown as "CP220-2025 environment"). When the notebook opens, JupyterLab starts the kernel of that name. If the machine does not have it, JupyterLab asks the student to pick one. The kernel is registered on each machine, in a `kernel.json` under `~/.local/share/jupyter/kernels/<name>/` that points to a Python interpreter, usually a conda environment. A notebook released by AI-TA keeps the instructor's `metadata.kernelspec`, so students' notebooks ask for the instructor's kernel name. Colab ignores kernelspecs: it has one runtime, and notebooks install what they need with `%pip install`.
 
@@ -184,12 +184,19 @@ python -m ipykernel install --user --name cp260_2026 --display-name "CP260-2026"
 
 Then choose *Kernel → Change Kernel → CP260-2026* in each notebook and save it. Keep the package list in an `environment.yml` (or `requirements.txt`) so it can be rebuilt.
 
-**Plan.** The course owns its environment, and AI-TA delivers it:
+**As built (8e, 2026-12-10).** The course owns its environment, and AI-TA delivers it:
 
-1. The instructor attaches an environment file (`environment.yml` or `requirements.txt`, with a kernel name) to the course.
-2. Released notebooks carry that kernel name in `metadata.kernelspec`, and a first setup cell for Colab (`%pip install -r <course requirements URL>`).
-3. On JupyterHub, the deployer builds one image per course from the same file (repo2docker or a Dockerfile) and offers it as a hub profile.
-4. Locally, `aita setup <course>` builds the conda environment and registers the kernel.
+1. **Setting it.** The instructor sets the course environment in the console (*Course → Settings → Python environment*, or `PATCH /v2/courses/{ch}` with `environment`). It has:
+   - a kernel name and a display name;
+   - the `environment.yml` or `requirements.txt`, typed in or loaded from a file;
+   - a link to setup instructions, such as the course starter repository;
+   - optionally, a Colab package list.
+2. **Released notebooks.** Every notebook students download names that kernel in `metadata.kernelspec`, so JupyterLab starts the course environment. With Colab packages set, the notebook also begins with a locked setup cell. In Colab it installs `aita-client` and those packages and shows the tutor panel; anywhere else it does nothing. Both are applied at download (`src/v2/environment.py`), so changing the environment needs no re-upload.
+3. **The course page** shows students a *Setting up* box: the kernel, a download of the file, and the commands that build the environment and register the kernel.
+4. **The starter repository** (for CP260: `cp260-2027-starter`) holds the same `environment.yml`, with JupyterLab, `jupyterlab-aita`, `jupyterlab-git` and the course packages, plus setup steps for Windows, macOS and Linux.
+5. **A shared JupyterHub** for students whose laptops can't run the environment: [JUPYTERHUB.md](JUPYTERHUB.md) (The Littlest JupyterHub on one VM, GitHub sign-in for the class, the course environment as the course kernel, the AI-TA panel installed).
+
+Later: `aita setup <course>` to build the environment and register the kernel in one step, and one hub image per course (repo2docker) offered as a hub profile.
 
 ---
 
@@ -203,4 +210,4 @@ Decided 2026-12-08, for the first real course in January 2027 (it uses no LMS; s
 3. **Instructor mode in the JupyterLab panel** (phase 7, step 3): upload, preview, AI help writing questions and rubrics.
 4. **Grade review and regrades** (8b).
 5. **A staging dry run, then the production cut-over** (phase 10).
-6. Afterwards: course prompts and material (8c), course environments (8e), PyPI (8f), instructor mode for Colab, MCP (7c), adaptive delivery (7d).
+6. Afterwards: course prompts and material (8c), the rest of course environments (8e: `aita setup`, hub images), instructor mode for Colab, MCP (7c), adaptive delivery (7d).

@@ -182,6 +182,46 @@ def test_phone_width_has_no_sideways_scroll(page, server, world):
 
 # --------------------------------------------------------------- step 2: platform pages
 
+def test_course_environment_and_student_setup(page, server, world, client):
+    upload(client, world["ch"])
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/settings"))
+    form = page.locator("main form[data-environment]")
+    form.get_by_label("Kernel name").fill("cp260")
+    form.get_by_label("Shown as").fill("CP260 (2027)")
+    form.get_by_label("Contents").fill("name: cp260\ndependencies:\n  - numpy\n")
+    form.get_by_label("Setup instructions").fill("https://github.com/org/starter")
+    form.locator("#env-colab").check()
+    form.get_by_label("Colab packages").fill("filterpy>=1.4.5\nnumpy; rm -rf /")
+    page.click("main button:text-is('Save environment')")
+    page.wait_for_selector("main .status:has-text('not a package name')")
+    page.errors.clear()                                   # the deliberate 422
+    form.get_by_label("Colab packages").fill("filterpy>=1.4.5")
+    page.click("main button:text-is('Save environment')")
+    flashed(page, "Environment saved.")
+    nb = client.get(f"/v2/courses/{world['ch']}/assignments/hw1/notebook", headers=bearer(STUDENT)).json()
+    assert nb["metadata"]["kernelspec"]["name"] == "cp260" and nb["cells"][0]["id"] == "aita-setup"
+
+    sign_in(page, server, STUDENT)
+    page.goto(course_url(server, world))
+    page.wait_for_selector("main h2:text-is('Setting up')")
+    cmds = page.inner_text("main pre.commands")
+    assert "conda env create -f environment.yml" in cmds and "conda activate cp260" in cmds
+    assert '--name cp260 --display-name "CP260 (2027)"' in cmds
+    assert page.locator("main a:text-is('the setup instructions')").get_attribute("href") == "https://github.com/org/starter"
+    with page.expect_download() as d:
+        page.click("main a:text-is('Download environment.yml')")
+    assert d.value.suggested_filename == "environment.yml"
+    assert "Google Colab" in page.inner_text("main")
+    assert page.errors == []
+
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/settings"))
+    confirm(page, "Remove")
+    flashed(page, "Environment removed.")
+    assert client.get(f"/v2/courses/{world['ch']}", headers=bearer(PROF)).json()["environment"] is None
+
+
 def as_admin(page, server, path="/console/platform"):
     page.goto(f"{server}/_test/login?email={ADMIN}&name=Ada Admin")
     page.goto(server + path)

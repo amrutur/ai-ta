@@ -23,7 +23,7 @@ from aita_format import items as fmt_items
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from platform_config import get as cfg
-from v2 import bridge, org_policy, processor, schedule
+from v2 import bridge, environment, org_policy, processor, schedule
 from v2.authz import CourseAccess, Principal, current_principal, get_store, require_course_role, resolve_course_access
 from v2.blobstore import BlobStorage, get_blob_storage
 from v2.device_auth import public_base
@@ -237,12 +237,13 @@ async def student_notebook(course_handle: str, assignment_id: str, request: Requ
     if rel is None:
         raise HTTPException(404, "This assignment was uploaded before stamped notebooks existed; re-upload it.")
     nb = rel["notebook"]
+    course = await store.get_course(course_handle) or {}
     shas = sorted({ref["sha256"] for _, ref in media_refs(nb)})
     if inline and shas:
-        course = await store.get_course_cached(course_handle) or {}
         data = await asyncio.gather(*(storage.read(blob_path(course, course_handle, s)) for s in shas))
         found = dict(zip(shas, data, strict=True))
         nb = inline_media(nb, found.get)
+    nb = environment.apply(nb, course.get("environment"))
     nb.setdefault("metadata", {}).setdefault("aita", {}).update(
         {"server": public_base(request), "course_handle": course_handle, "assignment_id": assignment_id,
          "version": rel.get("version")})

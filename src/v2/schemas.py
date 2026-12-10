@@ -111,6 +111,46 @@ class CourseLink(BaseModel):
         return v
 
 
+_PIP_SPEC = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?"
+    r"((===?|~=|!=|<=?|>=?)[A-Za-z0-9.*+!-]+(,(===?|~=|!=|<=?|>=?)[A-Za-z0-9.*+!-]+)*)?$")
+
+
+class CourseEnvironment(BaseModel):
+    """The course's Python environment (ROLES §6): the kernel released
+    notebooks ask for, the file students build it from, and the packages a
+    Colab setup cell installs (None: no setup cell)."""
+    kernel_name: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$",
+                             description="As registered with ipykernel --name (lowercase)")
+    display_name: str = Field(default="", max_length=100)
+    file_name: Literal["environment.yml", "requirements.txt"] = "environment.yml"
+    file: str = Field(default="", max_length=50_000, description="The environment file, for students to download")
+    setup_url: str = Field(default="", max_length=2000, description="Setup instructions, e.g. the starter repository")
+    colab_packages: list[str] | None = Field(default=None, max_length=60)
+
+    @field_validator("setup_url")
+    @classmethod
+    def _setup_url(cls, v: str) -> str:
+        v = v.strip()
+        if v and not re.match(r"^https?://[^\s]+$", v, re.I):
+            raise ValueError("the setup link must start with https:// or http://")
+        return v
+
+    @field_validator("colab_packages")
+    @classmethod
+    def _packages(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return v
+        out = []
+        for p in (s.strip() for s in v):
+            if not p:
+                continue
+            if not _PIP_SPEC.match(p):
+                raise ValueError(f"{p!r} is not a package name with an optional version, like 'filterpy>=1.4.5'")
+            out.append(p)
+        return out
+
+
 class CourseUpdate(BaseModel):
     course_name: str | None = Field(default=None, min_length=1, max_length=200)
     course_topics: str | None = None
@@ -128,6 +168,7 @@ class CourseUpdate(BaseModel):
     isactive_tutor: bool | None = None
     assessment_enabled: bool | None = Field(
         default=None, description="Hidden per-turn assessment for analytics (default on)")
+    environment: CourseEnvironment | None = Field(default=None, description="Send null to remove it")
 
 
 class JoinLinkSet(BaseModel):

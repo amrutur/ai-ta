@@ -53,6 +53,7 @@ def _course_view(ch: str, course: dict, staff: bool = True) -> dict:
     out["description"] = course.get("description") or ""
     out["links"] = course.get("links") or []
     out["announcements"] = course.get("announcements") or []
+    out["environment"] = course.get("environment")
     if staff:
         out["join"] = course.get("join")
         out["assessment_enabled"] = course.get("assessment_enabled", True)
@@ -71,6 +72,8 @@ async def update_course(course_handle: str, body: CourseUpdate,
                         _: CourseAccess = Depends(require_course_role("instructor")),
                         store: Store = Depends(get_store)):
     fields = body.model_dump(exclude_none=True)
+    if "environment" in body.model_fields_set and body.environment is None:
+        fields["environment"] = None        # an explicit null removes it
     if not fields:
         raise HTTPException(400, "Nothing to update.")
     if "enrollment_mode" in fields:
