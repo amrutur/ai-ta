@@ -13,6 +13,8 @@ Notebooks are plain ``dict`` (parsed .ipynb JSON); Colab's
 
 from __future__ import annotations
 
+__version__ = "0.1.0"
+
 from . import align, items, legacy, media, nbgrader, otter
 from .cells import trim_notebook
 from .items import CellSeg, canonical_json, cell_sha, content_sha, is_stamped, release, segment, stamped_responses

@@ -22,10 +22,11 @@ import copy
 import logging
 import os
 import pathlib
+import re
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DEFAULT_PATH = pathlib.Path(__file__).resolve().parent.parent / "config" / "platform-config.yaml"
 ENV_VAR = "AITA_PLATFORM_CONFIG"
@@ -153,6 +154,19 @@ class MediaLimits(_Section):
     course_storage_gb: float = Field(gt=0)
 
 
+class Clients(_Section):
+    # Package name -> oldest version the server still serves ("X.Y.Z").
+    min_versions: dict[str, str]
+
+    @field_validator("min_versions")
+    @classmethod
+    def _versions(cls, v: dict[str, str]) -> dict[str, str]:
+        for name, ver in v.items():
+            if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
+                raise ValueError(f"clients.min_versions.{name}: {ver!r} is not X.Y.Z")
+        return v
+
+
 class PlatformConfig(_Section):
     models: Models
     auth: Auth
@@ -165,6 +179,7 @@ class PlatformConfig(_Section):
     lti: Lti
     blobs: Blobs
     media_limits: MediaLimits
+    clients: Clients
 
 
 def deep_merge(base: dict, over: dict) -> dict:

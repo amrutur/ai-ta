@@ -9,6 +9,17 @@ from __future__ import annotations
 __version__ = "0.1.0"
 
 
+def _register_version() -> None:
+    try:
+        from aita import version
+    except ImportError:  # aita-client missing: the routes will say so
+        return
+    version.register("jupyterlab-aita", __version__)
+
+
+_register_version()
+
+
 def _jupyter_labextension_paths():
     return [{"src": "labextension", "dest": "jupyterlab-aita"}]
 

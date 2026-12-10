@@ -17,8 +17,8 @@ from aita import auth, env
 from aita.api import Client
 from aita.errors import AitaError
 from aita.session import Session, Target, target_from
+from aita.version import __version__
 
-__version__ = "0.1.0"
 __all__ = ["AitaError", "Client", "Session", "login", "panel", "__version__"]
 
 

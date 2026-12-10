@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from aita import version
 from aita.errors import AitaError
 
 CACHE_ENV = "AITA_CREDENTIALS"
@@ -110,8 +111,19 @@ def _token_from(body: dict) -> Token:
                  body.get("email", ""), body.get("name", ""))
 
 
+def _too_old(r: httpx.Response) -> httpx.Response:
+    """Raise the server's upgrade message when this client is too old (426)."""
+    if r.status_code == 426:
+        from aita.api import _detail
+
+        msg, body = _detail(r)
+        raise AitaError(426, msg, body)
+    return r
+
+
 def _post_token(http: httpx.Client, server: str, device_code: str) -> httpx.Response:
-    return http.post(f"{_key(server)}/v2/auth/token", data={"device_code": device_code})
+    return _too_old(http.post(f"{_key(server)}/v2/auth/token", data={"device_code": device_code},
+                              headers=version.headers()))
 
 
 def redeem_connect_key(server: str, key: str, http: httpx.Client | None = None) -> Token:
@@ -172,7 +184,8 @@ class DeviceFlow:
 
 def start_device_flow(server: str, client: str = "aita-client", http: httpx.Client | None = None) -> DeviceFlow:
     http = http or httpx.Client(timeout=30)
-    r = http.post(f"{_key(server)}/v2/auth/device", json={"client": client})
+    r = _too_old(http.post(f"{_key(server)}/v2/auth/device", json={"client": client},
+                           headers=version.headers()))
     if r.status_code != 200:
         raise AitaError(r.status_code, "Could not start sign-in.")
     d = r.json()

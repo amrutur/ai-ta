@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.5.0", "jupyterlab>=4.0.0,<5"]
+requires = ["hatchling>=1.27", "jupyterlab>=4.0.0,<5"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,18 +8,27 @@ version = "0.1.0"
 description = "AI-TA tutor side panel for JupyterLab 4: ask about the question you are on, submit, see your grade."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "amrutur" }]
 classifiers = [
     "Framework :: Jupyter",
     "Framework :: Jupyter :: JupyterLab",
     "Framework :: Jupyter :: JupyterLab :: 4",
     "Framework :: Jupyter :: JupyterLab :: Extensions",
     "Framework :: Jupyter :: JupyterLab :: Extensions :: Prebuilt",
+    "Intended Audience :: Education",
 ]
 dependencies = [
+    "jupyterlab>=4.0,<5",
     "jupyter_server>=2.0,<3",
-    "aita-client>=0.1.0",
+    "aita-client==0.1.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/amrutur/ai-ta"
+Documentation = "https://github.com/amrutur/ai-ta/tree/main/packages/jupyterlab-aita#readme"
+Issues = "https://github.com/amrutur/ai-ta/issues"
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-jupyter[server]>=0.6"]

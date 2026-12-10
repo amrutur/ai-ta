@@ -370,6 +370,27 @@ For students (and instructors) who work with Claude Code, Codex, Gemini CLI or a
 
 Instructors decide per assignment whether MCP access is allowed (`assignments/{aid}.allow_agents`). Turns made through MCP are tagged `client: mcp` in the interaction log, so instructors can see how agent-assisted work happened. The server is a thin adapter over the thread and assignment services (official `mcp` Python SDK, mounted in the FastAPI app). It adds no new business logic.
 
+### 8.6 Releases and client versions (phase 8f, as built)
+
+**Packages.** `aita-format`, `aita-client` and `jupyterlab-aita` go to PyPI together, all at the same version. Each one pins the one it builds on with `==`: `jupyterlab-aita` pins `aita-client`, which pins `aita-format`. `jupyterlab-aita` is a prebuilt extension: the wheel holds the compiled panel and the server-extension config, so `pip install jupyterlab-aita` needs no Node. It requires `jupyterlab>=4,<5`.
+
+**Making a release.** `scripts/release_clients.py bump X.Y.Z` writes the version into every place it appears: the pyprojects, the `__version__`s, the pins and `package.json`. Pushing the tag `clients-vX.Y.Z` starts `.github/workflows/release-clients.yml`, which runs these steps:
+1. Checks that every version matches the tag.
+2. Builds the sdists and wheels and runs `twine check`.
+3. Installs `jupyterlab-aita` into a clean virtualenv from those files only, and checks that both extensions are enabled.
+4. Runs the Galata tests against that install.
+5. Publishes with PyPI trusted publishing (OIDC, no stored token).
+
+A manual run builds and tests without publishing, or publishes to TestPyPI. The operator's steps are in DEPLOYMENT.md, "Releasing the notebook clients".
+
+**Version check.**
+- **The header.** Every request from `aita-client` carries `X-AITA-Client: aita-client/0.1.0` (`aita/version.py`); the device-flow and token calls carry it too. `jupyterlab-aita` adds itself, giving `aita-client/0.1.0 jupyterlab-aita/0.1.0`.
+- **The check.** The `/v2` router checks the header (`src/v2/client_version.py`) against `clients.min_versions` in platform-config.yaml. A listed package below its minimum gets **426** with `{error: client_too_old, package, have, need, message}`. The message carries the fix, for example "pip install -U jupyterlab-aita, then restart JupyterLab" or "%pip install -U aita-client, then restart the session" in Colab. The panels show it like any other error, so an outdated install fails at sign-in with that sentence.
+- **What passes.** Requests without the header (console, LTI, scripts) and packages the server doesn't know are not checked.
+- **`GET /v2/version`** returns `{api, min_clients}`.
+- **When to raise a minimum.** Raise it only for a server change that breaks older clients, and only after the fixed clients are on PyPI. Additive server changes (new routes or fields) need no minimum change.
+- **The other direction.** A client newer than the server is not checked. Releasing clients only after the server they need is deployed keeps that safe.
+
 ## 9. Conversations, tutoring and grading flow
 
 ### 9.1 Threads

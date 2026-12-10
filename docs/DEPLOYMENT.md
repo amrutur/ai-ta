@@ -410,6 +410,52 @@ Students submit a project as a PDF write-up plus a GitHub repository (ARCHITECTU
 - AI-TA only reads repositories. It never writes to them.
 - If GitHub refuses or rate-limits a request, students and staff get a "try again in a few minutes" message, and the service logs show the GitHub status.
 
+## Releasing the notebook clients (v2)
+
+Students install the panel from PyPI: `pip install jupyterlab-aita` for JupyterLab, or `%pip install aita-client` in Colab. Three packages are released together at one version: `aita-format`, `aita-client` and `jupyterlab-aita`. The workflow `.github/workflows/release-clients.yml` builds them, tests a clean install, and publishes them when a tag `clients-vX.Y.Z` is pushed (ARCHITECTURE §8.6).
+
+**One-time setup (repository owner).** Publishing uses PyPI *trusted publishing*, so no API token is stored anywhere.
+
+1. **PyPI account.** Have an account on [pypi.org](https://pypi.org) with two-factor authentication. For trial runs, also have one on [test.pypi.org](https://test.pypi.org) (a separate account).
+2. **Pending publishers.** On PyPI, go to *Your account → Publishing → Add a new pending publisher* and add one entry for each project name: `aita-format`, `aita-client` and `jupyterlab-aita`. Each entry uses:
+   - owner `amrutur`;
+   - repository `ai-ta`;
+   - workflow `release-clients.yml`;
+   - environment `pypi`.
+
+   The first upload creates the project and makes you its owner. A pending publisher does not reserve the name, so publish soon after adding it. Do the same on TestPyPI with environment `testpypi`.
+3. **GitHub environments.** In the repository, go to *Settings → Environments* and create `pypi` and `testpypi`. On `pypi`, consider these settings:
+   - *Required reviewers*: yourself, so that every publish waits for your approval;
+   - *Deployment branches and tags*: the tag pattern `clients-v*`.
+
+**A trial run (optional).** Go to *Actions → release-clients → Run workflow*, with `publish: testpypi`. Then install from TestPyPI into a fresh environment, taking dependencies from PyPI:
+
+```bash
+python -m venv /tmp/t && /tmp/t/bin/pip install --index-url https://test.pypi.org/simple/ \
+  --extra-index-url https://pypi.org/simple/ jupyterlab-aita
+/tmp/t/bin/jupyter lab     # the speech-bubble tab is in the right sidebar
+```
+
+A run with `publish: none` only builds and tests.
+
+**Each release.**
+
+```bash
+git pull                                    # on the branch the server runs: v2 until the cut-over, then main
+python scripts/release_clients.py bump 0.1.1
+git commit -am "clients 0.1.1" && git push
+git tag clients-v0.1.1 && git push origin clients-v0.1.1
+```
+
+The workflow checks that the tag matches every package version, then builds, installs, tests and publishes. If you set required reviewers, approve the `pypi` job in the run. A version can be published only once. If a release goes wrong, bump the version and tag again; never reuse a number.
+
+**Order with the server.** A client may use routes that only a newer server has. Deploy the server first, then release the clients that need it.
+
+**Making old clients upgrade.** The server refuses notebook clients older than `clients.min_versions` in `config/platform-config.yaml`. They get 426 and a message with the pip command to run. To change the minimums:
+- Raise them only when a server change breaks older clients, and only after the new clients are on PyPI.
+- Change them in the file and redeploy, or put them in the operator file (`AITA_PLATFORM_CONFIG`).
+- `GET /v2/version` shows the minimums the service is using.
+
 ## Staging service
 
 Staging is a separate Cloud Run service that runs the branch under test before it reaches `main`. Production (`ai-ta`, built from `main`) is not touched. Staging has its own Firestore database and bucket, so test orgs, courses, launches and uploads never mix with production data. It uses the same runtime account, secrets, OAuth client and Vertex project as production.

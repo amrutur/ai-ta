@@ -8,6 +8,8 @@ pip install jupyterlab-aita
 
 That installs the panel (a prebuilt labextension) and its Jupyter server extension. Restart JupyterLab and open the speech-bubble tab in the right sidebar.
 
+It needs JupyterLab 4 (installed with it if missing) and no Node. To update: `pip install -U jupyterlab-aita`, then restart JupyterLab. When the AI-TA server needs a newer panel, the panel says so and shows that command.
+
 ## Students
 
 Open a notebook downloaded from AI-TA. The panel reads the server, course and assignment from the notebook.

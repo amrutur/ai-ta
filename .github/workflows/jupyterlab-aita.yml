@@ -10,6 +10,7 @@ on:
       - "packages/aita-client/**"
       - "packages/aita-format/**"
       - ".github/workflows/jupyterlab-aita.yml"
+      - "scripts/release_clients.py"
   pull_request:
     branches: [main]
     paths:
@@ -37,8 +38,12 @@ jobs:
           node-version: "22"
 
       - name: Install JupyterLab and the client packages
-        # JupyterLab 4.5 pairs with @jupyterlab/galata ~5.5 (ui-tests/package.json); move them together.
-        run: pip install "jupyterlab>=4.5,<4.6" -e ../aita-format -e ../aita-client
+        # JupyterLab 4.6 pairs with @jupyterlab/galata 5.6 (ui-tests/package.json); move them together.
+        run: pip install "jupyterlab>=4.6,<4.7" -e ../aita-format -e ../aita-client
+
+      - name: Package versions agree
+        working-directory: .
+        run: python scripts/release_clients.py check
 
       - name: Unit tests (jest)
         run: |

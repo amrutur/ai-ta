@@ -32,7 +32,7 @@ How to get a token for the API (all roles): the device sign-in in `docs/DEPLOYME
 | Change the clients | Done | `packages/aita-client` (Colab, Jupyter, VS Code), `packages/jupyterlab-aita` (JupyterLab panel) |
 | Run the tests | Done | `pytest tests/`, package tests, `jlpm test`, Galata (see each package README); CI runs all of them |
 | Try the server against a real LMS | Done | `docs/v2/MOODLE_DEV.md` (Moodle in Docker, locally or through ngrok to staging) |
-| Release the client packages to PyPI | Planned (8f) | Today they are installed from the repository |
+| Release the client packages to PyPI | Built (8f); first release waits for the PyPI setup | A `clients-vX.Y.Z` tag builds, tests and publishes all three packages (DEPLOYMENT.md, "Releasing the notebook clients"). Old clients get a message telling them to upgrade |
 
 The developer has no runtime privileges: deployment and data belong to the deployer.
 

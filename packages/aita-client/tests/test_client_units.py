@@ -189,6 +189,32 @@ def test_device_flow_handles_pending_slow_down_and_denial(tmp_path, monkeypatch)
         flow.poll(sleep=lambda s: None)
 
 
+def test_every_request_names_the_client_and_an_old_one_gets_the_upgrade_message():
+    from aita import version
+    from aita.api import Client
+
+    version.register("jupyterlab-aita", "0.0.1")
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("X-AITA-Client"))
+        return httpx.Response(426, json={"detail": {"error": "client_too_old",
+                                                    "message": "Update: pip install -U jupyterlab-aita"}})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(AitaError, match="pip install -U jupyterlab-aita") as e:
+            Client("https://s", "t", http=http).me()
+        assert e.value.status == 426
+        with pytest.raises(AitaError, match="pip install -U"):
+            auth.start_device_flow("https://s", http=http)
+        with pytest.raises(AitaError, match="pip install -U"):
+            auth.redeem_connect_key("https://s", "KEY", http=http)
+    finally:
+        version._products.pop("jupyterlab-aita")
+    assert seen == [f"aita-client/{version.__version__} jupyterlab-aita/0.0.1"] * 3
+
+
 # -- target and v1 shim ---------------------------------------------------------
 
 def test_target_from_metadata_arguments_and_environment(monkeypatch):

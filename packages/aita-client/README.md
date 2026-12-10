@@ -19,6 +19,8 @@ The panel shows:
 - **Ask.** Your message goes to the tutor with your current answers, and the reply appears as it is written.
 - **Submit**, and your grade and feedback once the instructor releases them.
 
+If the panel says the AI-TA server needs a newer `aita-client`, run `%pip install -U aita-client` and restart the session (Colab: *Runtime → Restart session*).
+
 In Colab the panel reads your notebook as it is on screen. In Jupyter and VS Code it reads the saved file, so save (Ctrl+S) before asking; the panel reminds you when the file is older than your last run.
 
 ## Scripts

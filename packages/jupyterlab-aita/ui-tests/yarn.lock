@@ -354,7 +354,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/application@npm:^4.5.11, @jupyterlab/application@npm:^4.6.7":
+"@jupyterlab/application@npm:^4.6.6, @jupyterlab/application@npm:^4.6.7":
   version: 4.6.7
   resolution: "@jupyterlab/application@npm:4.6.7"
   dependencies:
@@ -382,7 +382,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/apputils@npm:^4.6.11, @jupyterlab/apputils@npm:^4.7.7":
+"@jupyterlab/apputils@npm:^4.7.6, @jupyterlab/apputils@npm:^4.7.7":
   version: 4.7.7
   resolution: "@jupyterlab/apputils@npm:4.7.7"
   dependencies:
@@ -553,7 +553,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/coreutils@npm:^6.5.11, @jupyterlab/coreutils@npm:^6.6.7":
+"@jupyterlab/coreutils@npm:^6.6.6, @jupyterlab/coreutils@npm:^6.6.7":
   version: 6.6.7
   resolution: "@jupyterlab/coreutils@npm:6.6.7"
   dependencies:
@@ -567,7 +567,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/debugger@npm:^4.5.11":
+"@jupyterlab/debugger@npm:^4.6.6":
   version: 4.6.7
   resolution: "@jupyterlab/debugger@npm:4.6.7"
   dependencies:
@@ -606,7 +606,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/docmanager@npm:^4.5.11, @jupyterlab/docmanager@npm:^4.6.7":
+"@jupyterlab/docmanager@npm:^4.6.6, @jupyterlab/docmanager@npm:^4.6.7":
   version: 4.6.7
   resolution: "@jupyterlab/docmanager@npm:4.6.7"
   dependencies:
@@ -732,30 +732,29 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/galata@npm:~5.5.5":
-  version: 5.5.11
-  resolution: "@jupyterlab/galata@npm:5.5.11"
+"@jupyterlab/galata@npm:5.6.6":
+  version: 5.6.6
+  resolution: "@jupyterlab/galata@npm:5.6.6"
   dependencies:
-    "@jupyterlab/application": ^4.5.11
-    "@jupyterlab/apputils": ^4.6.11
-    "@jupyterlab/coreutils": ^6.5.11
-    "@jupyterlab/debugger": ^4.5.11
-    "@jupyterlab/docmanager": ^4.5.11
-    "@jupyterlab/nbformat": ^4.5.11
-    "@jupyterlab/notebook": ^4.5.11
-    "@jupyterlab/services": ^7.5.11
-    "@jupyterlab/settingregistry": ^4.5.11
+    "@jupyterlab/application": ^4.6.6
+    "@jupyterlab/apputils": ^4.7.6
+    "@jupyterlab/coreutils": ^6.6.6
+    "@jupyterlab/debugger": ^4.6.6
+    "@jupyterlab/docmanager": ^4.6.6
+    "@jupyterlab/nbformat": ^4.6.6
+    "@jupyterlab/notebook": ^4.6.6
+    "@jupyterlab/services": ^7.6.6
+    "@jupyterlab/settingregistry": ^4.6.6
     "@lumino/coreutils": ^2.2.2
-    "@playwright/test": ^1.57.0
+    "@playwright/test": ^1.60.0
     "@stdlib/stats": ~0.0.13
     fs-extra: ^10.1.0
     json5: ^2.2.3
     path: ~0.12.7
-    systeminformation: ^5.8.6
     vega: ^5.20.0
     vega-lite: ^5.6.1
     vega-statistics: ^1.7.9
-  checksum: bdaca86f6f4c317b48e93d476f5e78b65d797de19d17b943a8e6a8d54d27aa25fe6d30d68c81bffdaccacc4b8308eb7298f1289d1c09f01469c4c10105a13975
+  checksum: 1d39ab78383df5048402b02756123ab54e5ad259d7f7cb1d745dd6fadd8bfe83bed390170c6b74d2df911670e681580f216a8b8eadd1dbbcc31050b3d2df9e54
   languageName: node
   linkType: hard
 
@@ -814,7 +813,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/nbformat@npm:^3.0.0 || ^4.0.0-alpha.21 || ^4.0.0, @jupyterlab/nbformat@npm:^4.5.11, @jupyterlab/nbformat@npm:^4.6.7":
+"@jupyterlab/nbformat@npm:^3.0.0 || ^4.0.0-alpha.21 || ^4.0.0, @jupyterlab/nbformat@npm:^4.6.6, @jupyterlab/nbformat@npm:^4.6.7":
   version: 4.6.7
   resolution: "@jupyterlab/nbformat@npm:4.6.7"
   dependencies:
@@ -823,7 +822,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/notebook@npm:^4.5.11, @jupyterlab/notebook@npm:^4.6.7":
+"@jupyterlab/notebook@npm:^4.6.6, @jupyterlab/notebook@npm:^4.6.7":
   version: 4.6.7
   resolution: "@jupyterlab/notebook@npm:4.6.7"
   dependencies:
@@ -928,7 +927,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/services@npm:^7.5.11, @jupyterlab/services@npm:^7.6.7":
+"@jupyterlab/services@npm:^7.6.6, @jupyterlab/services@npm:^7.6.7":
   version: 7.6.7
   resolution: "@jupyterlab/services@npm:7.6.7"
   dependencies:
@@ -947,7 +946,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jupyterlab/settingregistry@npm:^4.5.11, @jupyterlab/settingregistry@npm:^4.6.7":
+"@jupyterlab/settingregistry@npm:^4.6.6, @jupyterlab/settingregistry@npm:^4.6.7":
   version: 4.6.7
   resolution: "@jupyterlab/settingregistry@npm:4.6.7"
   dependencies:
@@ -1449,7 +1448,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@playwright/test@npm:^1.48.0, @playwright/test@npm:^1.57.0":
+"@playwright/test@npm:^1.48.0, @playwright/test@npm:^1.60.0":
   version: 1.65.2
   resolution: "@playwright/test@npm:1.65.2"
   dependencies:
@@ -3158,7 +3157,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "jupyterlab-aita-ui-tests@workspace:."
   dependencies:
-    "@jupyterlab/galata": ~5.5.5
+    "@jupyterlab/galata": 5.6.6
     "@playwright/test": ^1.48.0
   languageName: unknown
   linkType: soft
@@ -3702,16 +3701,6 @@ __metadata:
   version: 4.4.0
   resolution: "stylis@npm:4.4.0"
   checksum: 055bd8c0d2c06e8c48227d6a9c62a6132d847f25fad2954a95d3cf4e9defe97a95a4a991df912400a56fb153225baf8eef3eb772b48e573cce97e02882d30130
-  languageName: node
-  linkType: hard
-
-"systeminformation@npm:^5.8.6":
-  version: 5.33.32
-  resolution: "systeminformation@npm:5.33.32"
-  bin:
-    systeminformation: lib/cli.js
-  checksum: 8e1ba5727abf7611aa92da93599084f8e3687a8ebda9bac432c0b8d41881ea92ea20da09389dd8f9db1756b7b55892114ca6f313c893566df4c66d0fc23d933a
-  conditions: (os=darwin | os=linux | os=win32 | os=freebsd | os=openbsd | os=netbsd | os=sunos | os=android)
   languageName: node
   linkType: hard
 

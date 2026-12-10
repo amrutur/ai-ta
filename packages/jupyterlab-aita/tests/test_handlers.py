@@ -28,6 +28,8 @@ class FakeAita:
         self.valid_tokens = {"tok"}
         self.sent: list[tuple[str, dict]] = []
         self.submission = None
+        self.min_panel: str | None = None   # "0.9.0": refuse older jupyterlab-aita, like the server
+        self.client_headers: list[str] = []
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         path, method = req.url.path, req.method
@@ -35,6 +37,11 @@ class FakeAita:
             else dict(httpx.QueryParams(req.content.decode())) if req.content else {}
         if method == "POST":
             self.sent.append((path, body))
+        self.client_headers.append(req.headers.get("X-AITA-Client", ""))
+        if self.min_panel and "jupyterlab-aita/" + self.min_panel not in self.client_headers[-1]:
+            return httpx.Response(426, json={"detail": {"error": "client_too_old", "message":
+                                  "This AI-TA server needs jupyterlab-aita 0.9.0 or newer (you have 0.1.0). "
+                                  "Update: pip install -U jupyterlab-aita, then restart JupyterLab."}})
         if path == "/v2/auth/device":
             return httpx.Response(200, json={
                 "device_code": "dc", "user_code": "WXYZ-1234", "verification_uri": f"{SERVER}/device",
@@ -192,6 +199,19 @@ async def test_expired_token_signs_out(fake, post):
     code, body = await fails(post, "assignment")
     assert (code, body["upstream_status"]) == (401, 401)
     assert (await post("status"))["signed_in"] is False
+
+
+async def test_the_panel_names_itself_and_an_old_one_is_told_to_upgrade(fake, post):
+    from jupyterlab_aita import __version__
+
+    await post("signin", action="key", key="good-key")
+    assert f"jupyterlab-aita/{__version__}" in fake.client_headers[-1]
+    assert fake.client_headers[-1].startswith("aita-client/")
+    fake.min_panel = "0.9.0"
+    code, body = await fails(post, "status")
+    assert code == 426 and "pip install -U jupyterlab-aita" in body["message"]
+    code, body = await fails(post, "signin", action="start")
+    assert code == 426 and "restart JupyterLab" in body["message"]
 
 
 async def test_status_with_a_token_the_server_no_longer_accepts(fake, post):

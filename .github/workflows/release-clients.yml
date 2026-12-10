@@ -1,0 +1,122 @@
+name: release-clients
+
+# Builds aita-format, aita-client and jupyterlab-aita (with the prebuilt
+# panel), checks that a clean `pip install jupyterlab-aita` shows a working
+# panel, and publishes all three to PyPI. Triggered by a tag clients-vX.Y.Z,
+# whose X.Y.Z must match every package (scripts/release_clients.py).
+# Run by hand (Actions → release-clients → Run workflow) to build and test
+# without publishing, or to publish to TestPyPI.
+#
+# Publishing uses PyPI trusted publishing (no API token): each project on
+# PyPI (and TestPyPI) names this repository, this workflow file and the
+# environment below. Setup: docs/DEPLOYMENT.md, "Releasing the notebook clients".
+on:
+  push:
+    tags: ["clients-v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Where to publish (a tag always publishes to PyPI)"
+        type: choice
+        options: [none, testpypi]
+        default: none
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Versions agree (and match the tag)
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/clients-v* ]]; then
+            python scripts/release_clients.py check "${GITHUB_REF_NAME#clients-v}"
+          else
+            python scripts/release_clients.py check
+          fi
+
+      - name: Build sdists and wheels
+        run: |
+          pip install build twine
+          for p in aita-format aita-client jupyterlab-aita; do
+            python -m build --outdir dist "packages/$p"
+          done
+          twine check --strict dist/*
+          ls -l dist
+
+      - name: A clean install shows the panel
+        run: |
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install --find-links dist jupyterlab-aita
+          /tmp/clean/bin/jupyter labextension list 2>&1 | tee /dev/stderr | grep -q "jupyterlab-aita.*enabled.*OK"
+          /tmp/clean/bin/jupyter server extension list 2>&1 | grep -q "jupyterlab_aita.*enabled"
+          /tmp/clean/bin/python -c "import aita, aita_format, jupyterlab_aita; print(aita.__version__)"
+
+      - name: UI test (Galata) against the installed wheel
+        working-directory: packages/jupyterlab-aita/ui-tests
+        env:
+          CHROME_CHANNEL: ""  # Playwright's own Chromium
+        run: |
+          export PATH=/tmp/clean/bin:$PATH   # `jlpm start` runs the wheel's JupyterLab
+          jlpm install
+          jlpm playwright install --with-deps chromium
+          jlpm test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: galata-results
+          path: packages/jupyterlab-aita/ui-tests/test-results
+          if-no-files-found: ignore
+
+  pypi:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/clients-v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/jupyterlab-aita/
+    permissions:
+      id-token: write   # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  testpypi:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == 'testpypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/jupyterlab-aita/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true

@@ -4,9 +4,10 @@ Mounted by api_server.py when ``ENABLE_V2=1`` (ARCHITECTURE §4). v2 shares
 the FastAPI app, session middleware, Firestore client and services with v1.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from v2 import (
+    client_version,
     device_auth,
     routes_assignments,
     routes_authoring,
@@ -26,7 +27,8 @@ from v2.lti import routes_course as lti_course_routes
 
 
 def build_router() -> APIRouter:
-    router = APIRouter(prefix="/v2")
+    router = APIRouter(prefix="/v2", dependencies=[Depends(client_version.check_client)])
+    router.include_router(client_version.router)
     router.include_router(device_auth.router)
     router.include_router(routes_me.router)
     router.include_router(routes_orgs.router)

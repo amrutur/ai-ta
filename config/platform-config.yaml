@@ -142,3 +142,13 @@ media_limits:
     max_points: 2000000
   max_attachments_per_message: 4
   course_storage_gb: 5
+
+clients:
+  # Oldest notebook-client release the server still serves. A client sends
+  # X-AITA-Client ("aita-client/0.1.0 jupyterlab-aita/0.1.0"); an older
+  # package gets 426 with an upgrade command (ARCHITECTURE §8.6). Raise these
+  # when a server change breaks older clients, after releasing the new ones.
+  # Requests without the header (the console, scripts, curl) are not checked.
+  min_versions:
+    aita-client: "0.1.0"
+    jupyterlab-aita: "0.1.0"

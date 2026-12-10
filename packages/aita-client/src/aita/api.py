@@ -7,6 +7,7 @@ from collections.abc import Iterator
 
 import httpx
 
+from aita import version
 from aita.errors import AitaError
 
 CLIENT_KINDS = ("jupyterlab", "colab", "jupyter", "vscode", "mcp", "api")
@@ -40,7 +41,7 @@ class Client:
         return f"{self.server}/v2{path}"
 
     def _headers(self) -> dict:
-        return {"Authorization": f"Bearer {self.token}"}
+        return {"Authorization": f"Bearer {self.token}", **version.headers()}
 
     def request(self, method: str, path: str, **kw) -> object:
         r = self.http.request(method, self._url(path), headers=self._headers(), **kw)
