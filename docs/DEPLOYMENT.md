@@ -417,16 +417,18 @@ Students install the panel from PyPI: `pip install jupyterlab-aita` for JupyterL
 **One-time setup (repository owner).** Publishing uses PyPI *trusted publishing*, so no API token is stored anywhere.
 
 1. **PyPI account.** Have an account on [pypi.org](https://pypi.org) with two-factor authentication. For trial runs, also have one on [test.pypi.org](https://test.pypi.org) (a separate account).
-2. **Pending publishers.** On PyPI, go to *Your account → Publishing → Add a new pending publisher* and add one entry for each project name: `aita-format`, `aita-client` and `jupyterlab-aita`. Each entry uses:
-   - owner `amrutur`;
-   - repository `ai-ta`;
-   - workflow `release-clients.yml`;
-   - environment `pypi`.
+2. **Pending publishers.** On PyPI, go to *Your account → Publishing → Add a new pending publisher* and add one entry for each project. Each entry has owner `amrutur`, repository `ai-ta` and workflow `release-clients.yml`. The environment is different for each package, because PyPI accepts a given repository, workflow and environment for only one pending project:
 
-   The first upload creates the project and makes you its owner. A pending publisher does not reserve the name, so publish soon after adding it. Do the same on TestPyPI with environment `testpypi`.
-3. **GitHub environments.** In the repository, go to *Settings → Environments* and create `pypi` and `testpypi`. On `pypi`, consider these settings:
-   - *Required reviewers*: yourself, so that every publish waits for your approval;
-   - *Deployment branches and tags*: the tag pattern `clients-v*`.
+   | PyPI project name | Environment |
+   |---|---|
+   | `aita-format` | `pypi-aita-format` |
+   | `aita-client` | `pypi-aita-client` |
+   | `jupyterlab-aita` | `pypi-jupyterlab-aita` |
+
+   The first upload creates the project and makes you its owner. A pending publisher does not reserve the name, so publish soon after adding it. On TestPyPI, use `testpypi-aita-format` and so on.
+3. **GitHub environments (optional).** GitHub creates these environments the first time the workflow uses them. To guard publishing, create them yourself under *Settings → Environments* and set either of these on each `pypi-…` environment:
+   - *Deployment branches and tags*: the tag pattern `clients-v*`;
+   - *Required reviewers*: yourself. A release then needs three approvals, one per package.
 
 **A trial run (optional).** Go to *Actions → release-clients → Run workflow*, with `publish: testpypi`. Then install from TestPyPI into a fresh environment, taking dependencies from PyPI:
 
@@ -447,7 +449,7 @@ git commit -am "clients 0.1.1" && git push
 git tag clients-v0.1.1 && git push origin clients-v0.1.1
 ```
 
-The workflow checks that the tag matches every package version, then builds, installs, tests and publishes. If you set required reviewers, approve the `pypi` job in the run. A version can be published only once. If a release goes wrong, bump the version and tag again; never reuse a number.
+The workflow checks that the tag matches every package version, then builds, installs, tests and publishes. If you set required reviewers, approve each `pypi` job in the run. A version can be published only once. If a release goes wrong, bump the version and tag again; never reuse a number.
 
 **Order with the server.** A client may use routes that only a newer server has. Deploy the server first, then release the clients that need it.
 

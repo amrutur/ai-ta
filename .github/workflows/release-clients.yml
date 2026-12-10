@@ -8,8 +8,8 @@ name: release-clients
 # without publishing, or to publish to TestPyPI.
 #
 # Publishing uses PyPI trusted publishing (no API token): each project on
-# PyPI (and TestPyPI) names this repository, this workflow file and the
-# environment below. Setup: docs/DEPLOYMENT.md, "Releasing the notebook clients".
+# PyPI (and TestPyPI) names this repository, this workflow file and its own
+# environment, pypi-<package> (testpypi-<package>). Setup: docs/DEPLOYMENT.md, "Releasing the notebook clients".
 on:
   push:
     tags: ["clients-v*"]
@@ -86,36 +86,60 @@ jobs:
           path: packages/jupyterlab-aita/ui-tests/test-results
           if-no-files-found: ignore
 
+  # One job per package, each in its own environment (pypi-<package>):
+  # PyPI accepts a pending trusted publisher for only one project per
+  # (repository, workflow, environment). GitHub creates these environments on
+  # first use; add protection rules to them if you want.
   pypi:
     needs: build
     if: startsWith(github.ref, 'refs/tags/clients-v')
     runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1   # aita-format, then aita-client, then jupyterlab-aita
+      matrix:
+        package: [aita-format, aita-client, jupyterlab-aita]
     environment:
-      name: pypi
-      url: https://pypi.org/project/jupyterlab-aita/
+      name: pypi-${{ matrix.package }}
+      url: https://pypi.org/project/${{ matrix.package }}/
     permissions:
       id-token: write   # trusted publishing
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: dist
-          path: dist/
+          path: all/
+      - name: This package's files
+        run: |
+          mkdir dist
+          name=$(echo "${{ matrix.package }}" | tr - _)
+          mv all/${name}-* dist/
+          ls -l dist
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   testpypi:
     needs: build
     if: github.event_name == 'workflow_dispatch' && inputs.publish == 'testpypi'
     runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      matrix:
+        package: [aita-format, aita-client, jupyterlab-aita]
     environment:
-      name: testpypi
-      url: https://test.pypi.org/project/jupyterlab-aita/
+      name: testpypi-${{ matrix.package }}
+      url: https://test.pypi.org/project/${{ matrix.package }}/
     permissions:
       id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: dist
-          path: dist/
+          path: all/
+      - name: This package's files
+        run: |
+          mkdir dist
+          name=$(echo "${{ matrix.package }}" | tr - _)
+          mv all/${name}-* dist/
+          ls -l dist
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           repository-url: https://test.pypi.org/legacy/
