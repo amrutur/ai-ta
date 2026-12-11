@@ -42,7 +42,7 @@ Order of work, to be ready before the semester starts:
 5. **Phase 8f (done 2026-12-10):** `aita-client` and `jupyterlab-aita` on PyPI, so students install a prebuilt panel without Node. 0.1.0 was published on 2026-12-10.
 6. **Phase 8e, the part this course needs (done 2026-12-10):** the course's environment file and kernel name stored on the course and written into released notebooks, and a **course starter repository** (a GitHub template with `environment.yml` holding JupyterLab, `jupyterlab-aita`, `jupyterlab-git` and the course packages, plus setup instructions for each OS). A guide (`docs/v2/JUPYTERHUB.md`) for a shared hub for students whose laptops are too slow: The Littlest JupyterHub on one Compute Engine VM, GitHub or Google sign-in limited to the class, the same `environment.yml`, and the AI-TA panel preset to the course. The instructor deploys it. `aita setup` and per-course hub images can wait.
 7. **Phase 8b (done 2026-12-10):** grade review and regrades (ARCHITECTURE §9.6).
-8. **Staging dry run:** the whole workflow with a test org, a test course and test student accounts. It includes installing from the starter repository on Windows, macOS and Linux, and a lab that brings in data from a phone.
+8. **Staging dry run:** the whole workflow with a test org, a test course and test student accounts. It includes installing from the starter repository on Windows, macOS and Linux, and a lab that brings in data from a phone. The runbook is [DRY_RUN.md](DRY_RUN.md): an API pass by script (`scripts/v2_dry_run.py`, real model, released client) and a checklist to work through by hand.
 9. **Phase 10:** production cut-over.
 
 After that come 8c, the rest of 8e, then instructor mode in `aita-client` for Colab, then 7c and 7d.
