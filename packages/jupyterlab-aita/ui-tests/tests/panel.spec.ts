@@ -195,3 +195,44 @@ test('a released grade offers a regrade request per question', async ({ page, tm
   await expect(panel.locator('.aita-notice')).toContainText('Regrade request on q1 sent');
   expect(regrades).toEqual([{ question_id: 'q1', reason: 'I named the three rotations too.' }]);
 });
+
+test('the sign-in page link stands out as a button', async ({ page, tmpPath }) => {
+  const SIGNIN = 'https://aita.test/v2/auth/activate?user_code=ABCD-EFGH';
+  await page.route('**/aita/*', async route => {
+    const name = new URL(route.request().url()).pathname.split('/').pop();
+    const body = route.request().postDataJSON() ?? {};
+    const json = (b: object) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(b) });
+    if (name === 'status') {
+      return route.fulfill(json({
+        target: { server: META.server, course: 'c1', assignment: 'hw1' },
+        signed_in: false,
+        user: ''
+      }));
+    }
+    if (name === 'signin' && body.action === 'start') {
+      return route.fulfill(json({ verification_uri_complete: SIGNIN, user_code: 'ABCD-EFGH', interval: 60 }));
+    }
+    return route.fulfill(json({}));
+  });
+
+  await page.goto();
+  await page.contents.uploadContent(JSON.stringify(NOTEBOOK), 'text', `${tmpPath}/hw1.ipynb`);
+  await page.notebook.openByPath(`${tmpPath}/hw1.ipynb`);
+  await page.notebook.activate('hw1.ipynb');
+  await page.sidebar.openTab('aita-panel');
+
+  const panel = page.locator('#aita-panel');
+  await panel.getByRole('button', { name: 'Sign in' }).click();
+  const link = panel.getByRole('link', { name: 'Open the sign-in page' });
+  await expect(link).toHaveAttribute('href', SIGNIN);
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(panel.locator('.aita-signin')).toContainText('ABCD-EFGH');
+  // Filled like the accept button, not the panel's plain background.
+  const [bg, panelBg] = await Promise.all([
+    link.evaluate(e => getComputedStyle(e).backgroundColor),
+    panel.evaluate(e => getComputedStyle(e).backgroundColor)
+  ]);
+  expect(bg).not.toBe(panelBg);
+  expect(bg).not.toBe('rgba(0, 0, 0, 0)');
+  await panel.screenshot({ path: test.info().outputPath('signin.png') });
+});

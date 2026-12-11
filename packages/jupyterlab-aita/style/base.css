@@ -138,6 +138,27 @@
   align-items: center;
 }
 
+/* JupyterLab's base styles strip link colour and underline outside notebooks. */
+.aita-panel a {
+  color: var(--jp-content-link-color);
+  text-decoration: underline;
+}
+
+/* A link that starts an action (the sign-in page) looks like the accept button. */
+.aita-panel a.aita-button {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: var(--jp-border-radius);
+  background: var(--jp-brand-color1);
+  color: var(--jp-ui-inverse-font-color1);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.aita-panel a.aita-button:hover {
+  background: var(--jp-brand-color0);
+}
+
 .aita-linkbtn {
   background: none;
   border: none;

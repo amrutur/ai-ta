@@ -68,9 +68,10 @@ function render({ model, el: root }) {
       const box = el("div", { class: "aita-signin" });
       if (state === "waiting") {
         const url = model.get("signin_url");
-        box.append(el("p", {}, "Open ", el("a", { href: url, target: "_blank", rel: "noopener" }, "this sign-in link"),
-          " and approve the code ", el("b", {}, model.get("user_code")), ". This panel continues by itself."),
-          el("button", { onclick: () => send({ type: "cancel_signin" }) }, "Cancel"));
+        box.append(el("div", { class: "aita-row" },
+          el("a", { href: url, target: "_blank", rel: "noopener", class: "aita-primary aita-button" }, "Open the sign-in page"),
+          el("button", { onclick: () => send({ type: "cancel_signin" }) }, "Cancel")),
+          el("p", {}, "Approve the code ", el("b", {}, model.get("user_code")), " there. This panel continues by itself."));
       } else {
         box.append(el("button", { class: "aita-primary", onclick: () => send({ type: "signin" }) }, "Sign in"));
         const key = el("input", { type: "text", placeholder: "or paste a connect key" });

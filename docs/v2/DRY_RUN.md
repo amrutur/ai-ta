@@ -173,6 +173,7 @@ Only if some students will use a shared hub. Follow `docs/v2/JUPYTERHUB.md` on a
 | # | Found in | What happened | Fix (commit) | Checked again |
 |---|---|---|---|---|
 | 1 | B3, Linux | `conda env create` failed: `prefix already exists`, because a `cp260` environment from an earlier offering was on the laptop | Starter repo: environment and kernel renamed `cp260-2027` (e6975ab); README says what to do when it exists (dd3e771). JUPYTERHUB.md updated to match | |
+| 2 | B3, Linux | In the panel, the sign-in link ("this sign-in link") looked like plain text: JupyterLab's styles remove link colour and underline | The link is now an *Open the sign-in page* button in both panels, and all panel links are coloured and underlined; Galata test added. Reaches students with the next client release | |
 
 After a fix: redeploy staging, run Part A again, and repeat the rows that failed.
 

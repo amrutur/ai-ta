@@ -668,12 +668,16 @@ export class TutorPanel extends Widget {
   private renderSignIn(url?: string, code?: string): void {
     this.signinEl.replaceChildren();
     if (url) {
-      const link = el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'this sign-in link');
+      const link = el(
+        'a',
+        { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'aita-button' },
+        'Open the sign-in page'
+      );
       const cancel = el('button', { class: 'jp-mod-styled' }, 'Cancel');
       cancel.onclick = () => void this.cancelSignIn();
       this.signinEl.append(
-        el('p', {}, 'Open ', link, ' and approve the code ', el('b', {}, code ?? ''), '. The panel continues by itself.'),
-        cancel
+        el('div', { class: 'aita-row' }, link, cancel),
+        el('p', {}, 'Approve the code ', el('b', {}, code ?? ''), ' there. The panel continues by itself.')
       );
       return;
     }
