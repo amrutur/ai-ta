@@ -72,7 +72,7 @@ Mark each row *pass*, *fail* (with a line in Part C) or *skipped* (with a reason
 |---|---|---|---|
 | 1 | Sign in to `$STAGING_URL/console` as the admin; open the org; add the instructor (if not done in Part A) | The instructor sees the org on their console home | |
 | 2 | As the instructor, create the course for real: name, topics, description, links | It appears under the org, with a course page | |
-| 3 | Settings: paste the starter repository's `environment.yml`, kernel name, setup URL (the starter repository), Colab packages | The student's *Setting up* box shows them (B2) | |
+| 3 | Settings: paste the starter repository's `environment.yml`, kernel name `cp260-2027`, setup URL (the starter repository), Colab packages | The student's *Setting up* box shows them (B2) | |
 | 4 | Settings: *Regrade requests per question* = 1 (the default) | Saved | |
 | 5 | Turn on the join link; copy it | The link opens a join page | |
 | 6 | Post an announcement | Students see it on the course page | |
@@ -172,7 +172,7 @@ Only if some students will use a shared hub. Follow `docs/v2/JUPYTERHUB.md` on a
 
 | # | Found in | What happened | Fix (commit) | Checked again |
 |---|---|---|---|---|
-| | | | | |
+| 1 | B3, Linux | `conda env create` failed: `prefix already exists`, because a `cp260` environment from an earlier offering was on the laptop | Starter repo: environment and kernel renamed `cp260-2027` (e6975ab); README says what to do when it exists (dd3e771). JUPYTERHUB.md updated to match | |
 
 After a fix: redeploy staging, run Part A again, and repeat the rows that failed.
 

@@ -4,11 +4,11 @@ Some students' laptops are too slow for the course environment, or the install w
 
 This guide sets one up with **The Littlest JupyterHub (TLJH)** on a single Compute Engine VM. TLJH suits a few dozen users on one machine. The instructor deploys and runs it; AI-TA needs nothing from the hub except the panel installed in it.
 
-The examples use the CP260 course: environment `cp260` from the starter repository's `environment.yml`, kernel `cp260` shown as "CP260 (2027)", GitHub organisation `cp260-2027-perception`. Replace them with your course's values. The course's kernel name must match the course environment in AI-TA (console: *Course → Settings → Python environment*), because released notebooks ask for that kernel.
+The examples use the CP260 course: environment `cp260-2027` from the starter repository's `environment.yml`, kernel `cp260-2027` shown as "CP260 (2027)", GitHub organisation `cp260-2027-perception`. Replace them with your course's values. The course's kernel name must match the course environment in AI-TA (console: *Course → Settings → Python environment*), because released notebooks ask for that kernel.
 
 **How the pieces fit:**
 - TLJH's **user environment** (`/opt/tljh/user`) runs each student's JupyterLab. The AI-TA panel and the Git panel go there, because the panel's server part runs inside JupyterLab.
-- The **course environment** (`/opt/cp260`) is built from the course's `environment.yml` and registered as the `cp260` kernel. Notebooks run in it.
+- The **course environment** (`/opt/cp260-2027`) is built from the course's `environment.yml` and registered as the `cp260-2027` kernel. Notebooks run in it.
 - **Students sign in with GitHub.** Only the usernames you list can sign in.
 - Each student has a home directory on the VM's disk for their repository and data.
 
@@ -73,11 +73,11 @@ jupyter server extension list 2>&1 | grep jupyterlab_aita  # "enabled"
 # use a public copy of environment.yml, or `gh auth login` first for a private repo).
 git clone https://github.com/cp260-2027-perception/cp260-2027-starter.git /tmp/starter
 grep -v -- "- -e \." /tmp/starter/environment.yml > /tmp/cp260-env.yml   # each student installs their own package
-sudo -E conda env create -p /opt/cp260 -f /tmp/cp260-env.yml
+sudo -E conda env create -p /opt/cp260-2027 -f /tmp/cp260-env.yml
 
 # Register it as the course kernel for all users.
-sudo /opt/cp260/bin/python -m ipykernel install --prefix /opt/tljh/user \
-  --name cp260 --display-name "CP260 (2027)"
+sudo /opt/cp260-2027/bin/python -m ipykernel install --prefix /opt/tljh/user \
+  --name cp260-2027 --display-name "CP260 (2027)"
 ```
 
 The `-e .` line in the course `environment.yml` installs the student's own package from their repository. On the hub, each student does that once in their own repository (section 7).
@@ -159,7 +159,7 @@ Put this on the course page (it fits the AI-TA course description), with the hub
 2. Open a terminal (*File → New → Terminal*) and get your repository once:
 
    ```bash
-   echo 'export PATH=/opt/cp260/bin:$PATH' >> ~/.bashrc && source ~/.bashrc   # the course tools
+   echo 'export PATH=/opt/cp260-2027/bin:$PATH' >> ~/.bashrc && source ~/.bashrc   # the course tools
    gh auth login        # GitHub.com → HTTPS → Login with a web browser
    git clone https://github.com/cp260-2027-perception/<your-repository>.git
    cd <your-repository>
@@ -184,7 +184,7 @@ Put this on the course page (it fits the AI-TA course description), with the hub
 - **Course packages change.** Pull the starter repository, then update the environment and tell students to restart their kernel:
 
   ```bash
-  sudo -E conda env update -p /opt/cp260 -f /tmp/cp260-env.yml --prune
+  sudo -E conda env update -p /opt/cp260-2027 -f /tmp/cp260-env.yml --prune
   ```
 
 - **A new panel release.** If the AI-TA panel says it needs a newer version, run `sudo -E pip install -U jupyterlab-aita` and ask students to restart their server (*File → Hub Control Panel → Stop My Server*, then start it).
