@@ -6,7 +6,7 @@ is the Jupyter server extension it calls (see :mod:`jupyterlab_aita.handlers`).
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 
 def _register_version() -> None:

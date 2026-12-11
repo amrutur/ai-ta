@@ -9,7 +9,7 @@ Packages built on ``aita-client`` add themselves with :func:`register`.
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 HEADER = "X-AITA-Client"
 

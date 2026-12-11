@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jupyterlab-aita"
-version = "0.1.0"
+version = "0.2.0"
 description = "AI-TA tutor side panel for JupyterLab 4: ask about the question you are on, submit, see your grade."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -22,7 +22,7 @@ classifiers = [
 dependencies = [
     "jupyterlab>=4.0,<5",
     "jupyter_server>=2.0,<3",
-    "aita-client==0.1.0",
+    "aita-client==0.2.0",
 ]
 
 [project.urls]
