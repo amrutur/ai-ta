@@ -317,12 +317,20 @@ def still_valid(server: str, token: str) -> bool:
 
 
 def sign_in(server: str, role: str) -> str:
-    flow = auth.start_device_flow(server, client=f"dry run ({role})")
-    print(f"\nSign in as the {role.upper()}: open this link in a browser signed in to that Google account,"
-          f" approve, and wait for 'Connected':\n  {flow.verification_uri_complete}\n", flush=True)
-    tok = flow.poll()
-    auth.forget_token(server)  # keep the student's own client cache out of this
-    return tok.access_token
+    """Device-flow sign-in for one role; an expired code is replaced with a new link."""
+    while True:
+        flow = auth.start_device_flow(server, client=f"dry run ({role})")
+        print(f"\nSign in as the {role.upper()}: open this link in a browser signed in to that Google account,"
+              f" approve, and wait for 'Connected':\n  {flow.verification_uri_complete}\n", flush=True)
+        try:
+            tok = flow.poll()
+        except AitaError as e:
+            if "expired" not in str(e):
+                raise
+            print("That link expired; here is a new one.", flush=True)
+            continue
+        auth.forget_token(server)  # keep the student's own client cache out of this
+        return tok.access_token
 
 
 def main() -> int:

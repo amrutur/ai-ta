@@ -162,6 +162,12 @@ Phone files are larger than the test files used so far. If a real recording is r
 
 Only if some students will use a shared hub. Follow `docs/v2/JUPYTERHUB.md` on a small VM. Then repeat B3 row 1 and B5 rows 1, 2 and 8 in the hub. The guide has not been tried on a real VM yet.
 
+## Results
+
+| Date | Part | Result |
+|---|---|---|
+| 2026-12-11 | A, against the staging revision with 8b; aita-client 0.2.0 from PyPI; admin and instructor one account, no TA | All 17 steps passed. Course `dryruntestdr12110144`. Tutor reply 6.5 s, AI grading 6.1 s (real model) |
+
 ## Part C: issues
 
 | # | Found in | What happened | Fix (commit) | Checked again |
