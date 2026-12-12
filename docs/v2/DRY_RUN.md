@@ -94,7 +94,7 @@ Follow the starter README, sections 1 to 4a (and 4b for VS Code). Do it on each 
 | # | OS | Pass when | Result |
 |---|---|---|---|
 | 1 | Windows | Environment created; `jupyter lab` opens; the course kernel is listed; the AI-TA panel shows *jupyterlab-aita 0.2.0* (or newer) and signs in with the browser link | |
-| 2 | macOS | same | |
+| 2 | macOS | same | Pass 2026-12-12 (Intel i9, macOS 26.6.2, Miniforge): environment, JupyterLab, kernel, Lab 0, panel 0.2.1. Panel sign-in still to do, in B5 |
 | 3 | Linux | same | |
 | 4 | Colab (any browser) | The downloaded notebook's setup cell installs the course packages and `aita-client`; the chat widget signs in | |
 | 5 | VS Code (any OS, after row 1, 2 or 3) | Starter README section 4b: the `cp260-2027` kernel is offered; Lab 0 runs; in a notebook downloaded from AI-TA, `aita.panel()` shows in VS Code's colours, signs in, asks and gets a streamed reply after a save, and submits; Source Control commits and syncs to the student's repository. Not tried yet | |
