@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aita-format"
-version = "0.2.0"
+version = "0.2.1"
 description = "Read nbgrader, Otter-Grader and legacy AI-TA notebook assignments into one normalized model."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -1,6 +1,6 @@
 {
   "name": "jupyterlab-aita",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "AI-TA tutor side panel for JupyterLab 4",
   "keywords": [
     "jupyter",
