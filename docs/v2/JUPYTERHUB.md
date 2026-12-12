@@ -72,8 +72,11 @@ jupyter server extension list 2>&1 | grep jupyterlab_aita  # "enabled"
 # The course environment, from the starter repository (the hub needs read access:
 # use a public copy of environment.yml, or `gh auth login` first for a private repo).
 git clone https://github.com/cp260-2027-perception/cp260-2027-starter.git /tmp/starter
-grep -v -- "- -e \." /tmp/starter/environment.yml > /tmp/cp260-env.yml   # each student installs their own package
-sudo -E conda env create -p /opt/cp260-2027 -f /tmp/cp260-env.yml
+grep -v -- "- -e \." /tmp/starter/environment.yml > /tmp/starter/hub-env.yml   # each student installs their own package
+sudo -E conda env create -p /opt/cp260-2027 -f /tmp/starter/hub-env.yml           # in /tmp/starter, so ./course-settings is found
+
+# The course's JupyterLab settings (the Git panel keeps notebook outputs on disk), for the hub's JupyterLab.
+sudo -E pip install /tmp/starter/course-settings
 
 # Register it as the course kernel for all users.
 sudo /opt/cp260-2027/bin/python -m ipykernel install --prefix /opt/tljh/user \
