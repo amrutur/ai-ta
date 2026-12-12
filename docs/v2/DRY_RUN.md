@@ -168,6 +168,7 @@ Only if some students will use a shared hub. Follow `docs/v2/JUPYTERHUB.md` on a
 | Date | Part | Result |
 |---|---|---|
 | 2026-12-11 | A, against the staging revision with 8b; aita-client 0.2.0 from PyPI; admin and instructor one account, no TA | All 17 steps passed. Course `dryruntestdr12110144`. Tutor reply 6.5 s, AI grading 6.1 s (real model) |
+| 2026-12-12 | A, after the redeploy with the staff-test fix (d1cfd8b); same accounts | All 18 steps passed (the org step is skipped when admin and instructor are one account), including the new staff-test step. Course `dryruntestdr12120700`. Tutor 6.6 s, AI grading 10.9 s for two submissions |
 
 ## Part C: issues
 
