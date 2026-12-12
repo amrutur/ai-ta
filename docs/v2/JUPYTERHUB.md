@@ -97,7 +97,7 @@ Use the AI-TA server address and course handle shown in the console.
 
 ## 4. Sign-in with GitHub, for the class only
 
-GitHub Classroom gives students their repositories, so they already have GitHub accounts.
+Classroom50 gives students their repositories, so they already have GitHub accounts.
 
 1. **OAuth app.** In GitHub, go to the organisation's *Settings → Developer settings → OAuth Apps → New OAuth App*:
    - Homepage URL: `https://hub.cp260.example.edu`;
@@ -116,14 +116,14 @@ GitHub Classroom gives students their repositories, so they already have GitHub 
    sudo tljh-config reload
    ```
 
-   **Who may sign in.** Only usernames in `users.allowed` (and admins) can sign in. Classroom students are not members of the organisation, so allowing the organisation would not cover them; list the students. To add many at once, use a loop over a file of usernames:
+   **Who may sign in.** Only usernames in `users.allowed` (and admins) can sign in. Classroom50 makes students members of the organisation, but so are TAs and anyone else you invite, and membership on its student team is secret; list the students and TAs instead. To add many at once, use a loop over a file of usernames:
 
    ```bash
    while read u; do sudo tljh-config add-item users.allowed "$u"; done < usernames.txt
    sudo tljh-config reload
    ```
 
-   The GitHub Classroom roster export gives the usernames.
+   Classroom50 keeps the roster in the organisation's `classroom50` repository, at `<classroom>/roster.csv`; its `username` column gives the usernames.
 
 Do step 5 (HTTPS) before giving students the address. The callback URL above assumes HTTPS.
 
