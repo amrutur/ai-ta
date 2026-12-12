@@ -53,6 +53,7 @@ The script checks these, in order, and stops at the first failure:
 7. The instructor uploads and publishes a two-question nbgrader lab.
 8. The student downloads the lab, answers both questions, and asks the tutor one question through `aita-client`. The reply is streamed by the real model and appears in the history.
 9. The student submits.
+   The instructor also submits the lab. The assignment reports the instructor's role, and their submission is flagged as a staff test, listed apart from the student's and left out of every release below.
 10. Staff grade the submission with the real model. Both questions get marks and nothing reports an error.
 11. The instructor changes one question's mark. The change appears in the audit trail.
 12. The instructor releases the grades, and the student sees the changed mark.

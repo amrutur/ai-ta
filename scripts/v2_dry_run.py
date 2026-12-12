@@ -130,6 +130,7 @@ class Run:
         nb = self.step("student: download the lab", lambda: self.download(h))
         self.step("student: ask the tutor (real model, streamed)", lambda: self.ask(nb))
         self.step("student: submit", lambda: self.submit(nb))
+        self.step("instructor: try the lab; it is a staff test", lambda: self.staff_test(h, nb))
         self.step("staff: grade with the AI (real model)", lambda: self.grade(h))
         self.step("instructor: change one mark", lambda: self.change_mark(h))
         self.step("instructor: release; student sees the grade", lambda: self.release(h))
@@ -226,12 +227,13 @@ class Run:
             raise Failed(f"{r.status_code} {r.text[:300]}")
         lines = [json.loads(x) for x in r.text.splitlines() if x.strip()]
         done = lines[-1]
-        if done.get("type") != "done" or len(done["graded"]) != 1:
+        mine = [x for x in done.get("graded", []) if x["student"] == self.emails["student"]]
+        if done.get("type") != "done" or len(mine) != 1:
             raise Failed(f"grading did not finish: {lines[-3:]}")
-        g = done["graded"][0]
+        g = mine[0]
         if g["errors"]:
             raise Failed(f"errors on {g['errors']}")
-        row = self.call("instructor", "GET", f"{base}/submissions")["submissions"][0]
+        row = self.row(h)
         self.expect(row, grade_review="ai", released=False)
         return f"{g['total']:g}/{g['max']:g}"
 
@@ -245,8 +247,25 @@ class Run:
             raise Failed("the change is not on the grade or in the audit")
         return f"total now {sub['grade']['total']:g}; audit {len(sub['audit'])} entr{'y' if len(sub['audit']) == 1 else 'ies'}"
 
+    def row(self, h: str, who: str = "student") -> dict:
+        rows = self.call("instructor", "GET", f"/courses/{h}/assignments/{AID}/submissions")["submissions"]
+        return next(r for r in rows if r["student"] == self.emails[who])
+
+    def staff_test(self, h: str, nb: dict) -> str:
+        """Staff may try the lab; theirs is a staff test, kept apart from the students'."""
+        a = self.call("instructor", "GET", f"/courses/{h}/assignments/{AID}")
+        self.expect(a, your_role="instructor")
+        out = self.call("instructor", "POST", f"/courses/{h}/assignments/{AID}/submissions",
+                        json={"notebook": nb, "client": "api"})
+        self.expect(out, staff_test=True)
+        self.expect(self.row(h, "instructor"), staff_test=True)
+        self.expect(self.row(h), staff_test=False)
+        return "flagged; listed apart from the student"
+
     def release(self, h: str) -> str:
-        self.call("instructor", "POST", f"/courses/{h}/assignments/{AID}/grades/release", json={"release": True})
+        r = self.call("instructor", "POST", f"/courses/{h}/assignments/{AID}/grades/release", json={"release": True})
+        if r.get("released") != [self.emails["student"]]:
+            raise Failed(f"released {r.get('released')}: the staff test must be left out")
         mine = self.call("student", "GET", f"/courses/{h}/assignments/{AID}/submissions/me")
         g = mine.get("grade")
         if not g or g["questions"]["jac"]["marks"] != 2.5:
@@ -279,8 +298,7 @@ class Run:
             raise Failed("the accepted mark reached the student before release")
         req = next(x for x in mine["regrade_requests"] if x["id"] == rid)
         self.expect(req, status="accepted")
-        row = self.call("instructor", "GET", f"/courses/{h}/assignments/{AID}/submissions")["submissions"][0]
-        self.expect(row, changed_since_release=True)
+        self.expect(self.row(h), changed_since_release=True)
         return f"decided by {who}; student sees the note: {req.get('note')!r}"
 
     def release_again(self, h: str) -> str:

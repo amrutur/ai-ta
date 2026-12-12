@@ -33,7 +33,7 @@ def test_the_whole_workflow_passes(client, llm, with_ta):
     run = dry_run.Run("http://testserver", tokens(**who), http=client)
     info = run.run()
     assert all(ok for _, ok, _ in run.out), run.out
-    assert info["course_handle"] and len(run.out) == 18 + with_ta
+    assert info["course_handle"] and len(run.out) == 19 + with_ta
     assert any("decided by " + ("ta" if with_ta else "instructor") in note for _, _, note in run.out)
 
 
