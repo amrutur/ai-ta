@@ -236,3 +236,42 @@ test('the sign-in page link stands out as a button', async ({ page, tmpPath }) =
   expect(bg).not.toBe('rgba(0, 0, 0, 0)');
   await panel.screenshot({ path: test.info().outputPath('signin.png') });
 });
+
+test('staff signed in to a student notebook are told they make staff tests', async ({ page, tmpPath }) => {
+  const NOTE = 'You are signed in as an instructor of this course. What you submit is a staff test.';
+  await page.route('**/aita/*', async route => {
+    const name = new URL(route.request().url()).pathname.split('/').pop();
+    const json = (b: object) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(b) });
+    switch (name) {
+      case 'status':
+        return route.fulfill(json({
+          target: { server: META.server, course: 'c1', assignment: 'hw1' },
+          signed_in: true,
+          user: 'prof@x.in'
+        }));
+      case 'assignment':
+        return route.fulfill(json({ title: 'Homework 1', staff_note: NOTE, questions: [{ id: 'q1', points: 2, prompt: 'DOF?' }] }));
+      case 'history':
+        return route.fulfill(json({ turns: [] }));
+      case 'grade':
+        return route.fulfill(json({ submission: null }));
+      case 'submit':
+        return route.fulfill(json({ attempt: 1, blank: [], staff_test: true }));
+    }
+    return route.fulfill(json({}));
+  });
+
+  await page.goto();
+  await page.contents.uploadContent(JSON.stringify(NOTEBOOK), 'text', `${tmpPath}/hw1.ipynb`);
+  await page.notebook.openByPath(`${tmpPath}/hw1.ipynb`);
+  await page.notebook.activate('hw1.ipynb');
+  await page.sidebar.openTab('aita-panel');
+
+  const panel = page.locator('#aita-panel');
+  await expect(panel.locator('.aita-staff')).toHaveText(NOTE);
+  await panel.getByRole('button', { name: 'Submit' }).click();
+  const dialog = page.locator('.jp-Dialog');
+  await expect(dialog).toContainText('this is a staff test');
+  await dialog.getByRole('button', { name: 'Submit' }).click();
+  await expect(panel.locator('.aita-notice')).toContainText('This is a staff test');
+});

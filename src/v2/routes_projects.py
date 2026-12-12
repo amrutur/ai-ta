@@ -138,6 +138,7 @@ async def submit_project(course_handle: str, assignment_id: str,
         "submitted_at": utcnow(), "client": client[:20], "status": "submitted",
         "assignment_version": doc.get("version", 1),
         "project": {"repo": repo, "writeup": w},
+        "staff_test": staff,
         "responses": {}, "answered": [], "blank": [], "grade": None, "late": late,
         "review": prev.get("review"),       # kept, marked as for an older attempt
     }

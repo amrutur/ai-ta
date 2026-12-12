@@ -67,6 +67,7 @@ export class TutorPanel extends Widget {
   // DOM
   private titleEl = el('div', { class: 'aita-title' });
   private scheduleEl = el('div', { class: 'aita-schedule' });
+  private staffEl = el('div', { class: 'aita-staff' });
   private userEl = el('div', { class: 'aita-user' });
   private messageEl = el('div', { class: 'aita-message' });
   private errorEl = el('div', { class: 'aita-error' });
@@ -126,6 +127,7 @@ export class TutorPanel extends Widget {
     this.node.append(
       el('div', { class: 'aita-head' }, this.titleEl, this.userEl),
       this.scheduleEl,
+      this.staffEl,
       this.messageEl,
       this.errorEl,
       this.signinEl,
@@ -324,6 +326,7 @@ export class TutorPanel extends Widget {
     this.questions = a.questions;
     this.titleEl.textContent = `AI-TA · ${this.target!.course} · ${a.title}`;
     this.scheduleEl.textContent = a.schedule || '';
+    this.staffEl.textContent = a.staff_note || '';
     this.view = 'ready';
     const remembered = this.remembered.get(targetKey(this.target!));
     const fromCell = conversationFor(
@@ -493,7 +496,11 @@ export class TutorPanel extends Widget {
     }
     const ok = await showDialog({
       title: 'Submit for grading?',
-      body: `This sends ${this.nb.context.path} as it is now, unsaved edits included.`,
+      body:
+        `This sends ${this.nb.context.path} as it is now, unsaved edits included.` +
+        (this.staffEl.textContent
+          ? ' You are signed in as course staff, so this is a staff test: never released or counted.'
+          : ''),
       buttons: [Dialog.cancelButton(), Dialog.okButton({ label: 'Submit' })]
     });
     if (!ok.button.accept || !this.nb?.model) {
@@ -508,7 +515,9 @@ export class TutorPanel extends Widget {
       if (gen === this.gen) {
         const blank = r.blank ?? [];
         this.setNotice(
-          `Submitted (attempt ${r.attempt}).` + (blank.length ? ` Unanswered: ${blank.join(', ')}.` : '')
+          `Submitted (attempt ${r.attempt}).` +
+            (blank.length ? ` Unanswered: ${blank.join(', ')}.` : '') +
+            (r.staff_test ? ' This is a staff test: it is never released or counted.' : '')
         );
       }
     } catch (e) {
@@ -643,6 +652,7 @@ export class TutorPanel extends Widget {
     }
     this.messageEl.hidden = !(v === 'none' || v === 'message');
     this.scheduleEl.hidden = v !== 'ready' || !this.scheduleEl.textContent;
+    this.staffEl.hidden = v !== 'ready' || !this.staffEl.textContent;
     this.signinEl.hidden = !(v === 'signin' || v === 'waiting');
     this.chatEl.hidden = v !== 'ready';
     this.serverEl.hidden = v !== 'server';

@@ -17,7 +17,8 @@ def grade(client, who=PROF, **body):
 def test_submit_extracts_answers(client, fdb):
     r = submit(client)
     assert r.status_code == 201, r.text
-    assert r.json() == {"attempt": 1, "answered": ["dof"], "blank": ["jac"], "unmatched": [], "late": None}
+    assert r.json() == {"attempt": 1, "answered": ["dof"], "blank": ["jac"], "unmatched": [], "late": None,
+                        "staff_test": False}
     sub = fdb.dump("courses", CH, "assignments", AID, "submissions", STUD)
     assert sub["responses"]["dof"]["text"] == "Six." and sub["status"] == "submitted"
     assert submit(client).json()["attempt"] == 2
@@ -97,3 +98,31 @@ def test_unparseable_grader_reply_is_an_error(client, llm, fdb):
     llm.grade_reply = "I cannot decide."
     (g,) = ndjson(grade(client))[-1]["graded"]
     assert g["errors"] == ["dof"]
+
+
+def test_staff_test_submissions_are_kept_apart(client, llm, fdb):
+    """Staff may try an assignment. Their submission is graded and they see the
+    grade at once, but it is never accepted in bulk, released or counted."""
+    base = f"/v2/courses/{CH}/assignments/{AID}"
+    submit(client)
+    r = submit(client, who=PROF)
+    assert r.status_code == 201 and r.json()["staff_test"] is True
+    # One from before the flag existed: recognised by the TA's role.
+    submit(client, who=TA)
+    fdb.docs[("courses", CH, "assignments", AID, "submissions", TA)].pop("staff_test")
+
+    ev = ndjson(grade(client))
+    assert sorted(g["student"] for g in ev[-1]["graded"]) == sorted([STUD, PROF, TA])
+    rows = {s["student"]: s for s in client.get(f"{base}/submissions", headers=bearer(TA)).json()["submissions"]}
+    assert {e: s["staff_test"] for e, s in rows.items()} == {STUD: False, PROF: True, TA: True}
+    assert client.get(f"{base}/submissions/{PROF}", headers=bearer(TA)).json()["staff_test"] is True
+
+    # The instructor sees their own grade before any release, with no regrade requests.
+    mine = client.get(f"{base}/submissions/me", headers=bearer(PROF)).json()
+    assert mine["staff_test"] and mine["grade"]["total"] == 1.5 and mine["regrade_limit"] == 0
+    assert mine["grade"]["released_at"] is None
+
+    assert client.post(f"{base}/grades/accept", headers=bearer(TA), json={}).json()["accepted"] == [STUD]
+    assert client.post(f"{base}/grades/release", headers=bearer(PROF), json={}).json()["released"] == [STUD]
+    for who in (PROF, TA):
+        assert not fdb.dump("courses", CH, "assignments", AID, "submissions", who)["grade"]["released"]

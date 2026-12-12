@@ -212,9 +212,9 @@ async def get_assignment(course_handle: str, assignment_id: str,
         raise HTTPException(404, f"Assignment '{assignment_id}' not found.")
     if access.role in _STAFF:
         return {**_summary(doc), **_project_parts(doc), "assignment": doc["assignment"],
-                "extensions": _extensions(doc)}
+                "extensions": _extensions(doc), "your_role": access.role}
     schedule.check_open(doc, staff=False)
-    return {**_student_view(doc), "my_due_at": schedule.due_for(doc, principal.email)}
+    return {**_student_view(doc), "my_due_at": schedule.due_for(doc, principal.email), "your_role": access.role}
 
 
 @router.get("/{assignment_id}/notebook")

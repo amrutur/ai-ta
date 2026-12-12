@@ -351,3 +351,29 @@ def test_schedule_note(monkeypatch):
               "late_policy": {"mode": "penalty", "penalty_percent_per_day": 10, "cutoff_days": 2}})
     assert n == ("Due 22 Jan 2027, 18:29 UTC (your extension). Late work loses 10% per started day. "
                  "Not accepted after 2 day(s).")
+
+
+def test_staff_note():
+    from aita.schedule import staff_note
+    assert staff_note({"your_role": "student"}) == "" and staff_note({}) == ""
+    assert staff_note({"your_role": "instructor"}).startswith("You are signed in as an instructor")
+    assert "a TA" in staff_note({"your_role": "ta"})
+
+
+def test_panel_warns_staff_and_marks_their_submission(monkeypatch):
+    from aita import widget
+    monkeypatch.setattr(widget.Panel, "_run", lambda self, fn, *a: fn(*a))
+
+    class StaffSession(FakeSession):
+        def assignment(self):
+            return {**super().assignment(), "your_role": "instructor"}
+
+        def submit(self, nb=None):
+            return {"attempt": 2, "blank": [], "staff_test": True}
+
+    p = widget.Panel(StaffSession())
+    assert "staff test" in p.staff_note
+    p._on_msg(p, {"type": "submit"}, [])
+    assert "staff test" in p.notice
+    p._on_msg(p, {"type": "signout"}, [])
+    assert p.staff_note == ""

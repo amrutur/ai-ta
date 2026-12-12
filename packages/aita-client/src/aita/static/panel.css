@@ -36,6 +36,7 @@
 .aita-text pre, .aita-text code { background: var(--aita-bg2); }
 .aita-text pre { overflow-x: auto; padding: 6px; }
 .aita-notice { color: #6a4b00; background: #fff8e1; padding: 4px 8px; border-radius: 4px; margin: 6px 0; }
+.aita-staff { color: #6a4b00; background: #fff8e1; border-left: 3px solid #d29922; padding: 4px 8px; border-radius: 4px; margin: 6px 0; font-size: 0.9em; }
 .aita-error { color: #8a1c1c; background: #fdecec; padding: 4px 8px; border-radius: 4px; margin: 6px 0; }
 .aita-foot { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .aita-grade { color: var(--aita-muted); }

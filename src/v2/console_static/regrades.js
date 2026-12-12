@@ -15,6 +15,20 @@ const aBase = (ch, aid) => `/courses/${enc(ch)}/assignments/${enc(aid)}`;
 const subPath = (ch, aid, student) => `/console/courses/${enc(ch)}/assignments/${enc(aid)}/submissions/${enc(student)}`;
 
 export const REQUEST = { open: ['Waiting', 'pending'], accepted: ['Accepted', 'ok'], declined: ['Declined', ''] };
+/** Submissions course staff made to try an assignment: graded, but never
+ * released, accepted in bulk, sent to the LMS or counted with the students'. */
+export function staffBadge(s) {
+  return s.staff_test
+    ? h('div', {}, h('span', { class: 'badge pending', title: 'Made by course staff to try the assignment. It is never released or counted.' }, 'Staff test'))
+    : null;
+}
+export function staffNote(s) {
+  return s.staff_test
+    ? h('p', { class: 'notice' }, 'A staff test: course staff made this submission to try the assignment. It can be graded and marked, but it is never released, sent to the LMS or counted with the students.')
+    : null;
+}
+export const staffTests = (tests) => (tests.length ? ` · ${tests.length} staff test${tests.length === 1 ? '' : 's'}, not counted` : '');
+
 export const REVIEW = { ai: ['AI grade', 'pending'], reviewed: ['Reviewed', 'ok'], changed: ['Changed by staff', 'ok'] };
 const SOURCE = { staff: 'Changed by hand', regrade_request: 'Regrade request', undo: 'Back to the AI grade', ai_replaced: 'AI grade replaced the change' };
 

@@ -14,6 +14,19 @@ def _local(iso: str | None) -> str:
     return f"{t:%d %b %Y, %H:%M} {t.tzname() or ''}".strip()
 
 
+_ROLE = {"instructor": "an instructor", "ta": "a TA"}
+
+
+def staff_note(a: dict) -> str:
+    """A warning for course staff working in a student notebook; empty for students."""
+    who = _ROLE.get(a.get("your_role") or "")
+    if not who:
+        return ""
+    return (f"You are signed in as {who} of this course. What you submit is a staff test: it can be graded, "
+            "but it is never released or counted with the students. To work as a student, sign out and "
+            "sign in with a student account.")
+
+
 def note(a: dict) -> str:
     """For example "Quiz: the tutor is off. Due 20 Jan 2027, 23:59 IST. Late work is not accepted."
     Empty for a lab with no dates."""

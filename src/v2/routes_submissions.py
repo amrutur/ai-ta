@@ -37,6 +37,18 @@ def _cut(s: str, n: int) -> str:
     return s if len(s) <= n else s[:n] + "\n... [truncated]"
 
 
+async def staff_emails(store: Store, ch: str) -> set[str]:
+    """The course's TAs and instructors (any status)."""
+    return {m["email"] for m in await store.list_members(ch) if m.get("role") in _STAFF}
+
+
+def is_staff_test(sub: dict, staff: set[str]) -> bool:
+    """A submission made by course staff, to try the assignment out. It can be
+    graded, but it is never released, sent to the LMS or counted with the
+    students'. Submissions from before the flag are recognised by role."""
+    return bool(sub.get("staff_test")) or sub["student"] in staff
+
+
 async def _assignment(store: Store, ch: str, aid: str, staff: bool) -> dict:
     doc = await store.get_assignment(ch, aid)
     if doc is None or (not staff and doc.get("status") not in ("published", "closed")):
@@ -110,7 +122,7 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
         "assignment_version": doc.get("version", 1),
         "notebook_sha256": source_sha, "from_workspace": body.from_workspace,
         "responses": responses, "answered": answered, "blank": blank, "grade": None,
-        "late": late,
+        "late": late, "staff_test": staff,
     }
     if len(json.dumps(sub, default=str).encode()) > lim.max_submission_bytes:
         raise HTTPException(413, "The submission is too large. Clear large cell outputs and retry.")
@@ -123,7 +135,8 @@ async def submit(course_handle: str, assignment_id: str, body: SubmissionCreate,
         "notebook_sha256": sub["notebook_sha256"],
     })
     return {"attempt": sub["attempt"], "answered": answered, "blank": blank,
-            "unmatched": [q.id for q in assignment.questions if q.id not in found], "late": late}
+            "unmatched": [q.id for q in assignment.questions if q.id not in found], "late": late,
+            "staff_test": staff}
 
 
 @router.get("/submissions")
@@ -131,12 +144,14 @@ async def list_submissions(course_handle: str, assignment_id: str,
                            _: CourseAccess = Depends(require_course_role("ta")),
                            store: Store = Depends(get_store)):
     subs = await store.list_submissions(course_handle, assignment_id)
+    staff = await staff_emails(store, course_handle)
     open_req: dict[str, int] = {}
     for r in await store.list_regrade_requests(course_handle, assignment_id, status="open"):
         open_req[r["student"]] = open_req.get(r["student"], 0) + 1
     out = []
     for s in sorted(subs, key=lambda s: s["student"]):
         row = {k: s.get(k) for k in ("student", "attempt", "submitted_at", "status", "late")}
+        row["staff_test"] = is_staff_test(s, staff)
         if s.get("project"):
             repo = s["project"]["repo"]
             row["repo"] = f"{repo['owner']}/{repo['name']}"
@@ -154,13 +169,20 @@ async def list_submissions(course_handle: str, assignment_id: str,
 
 @router.get("/submissions/me")
 async def my_submission(course_handle: str, assignment_id: str,
-                        _: CourseAccess = Depends(require_course_role("student")),
+                        access: CourseAccess = Depends(require_course_role("student")),
                         principal: Principal = Depends(current_principal),
                         store: Store = Depends(get_store)):
     sub = await store.get_submission(course_handle, assignment_id, principal.email)
     if sub is None:
         raise HTTPException(404, "You have not submitted this assignment.")
     out = _summary(sub, staff=False)
+    if access.role in _STAFF:
+        # Staff trying the assignment see their grade at once, as a student would after release.
+        g = sub.get("grade")
+        out.update(staff_test=True, status=sub.get("status"))
+        if g:
+            out["grade"] = {**grade_review.snapshot(g), "graded_at": g["graded_at"], "released_at": None}
+        return {**out, "regrade_requests": [], "regrade_limit": 0}
     if out.get("grade"):
         course = await store.get_course_cached(course_handle) or {}
         reqs = await store.list_regrade_requests(course_handle, assignment_id, student=principal.email)
@@ -185,6 +207,7 @@ async def get_submission(course_handle: str, assignment_id: str, student: str,
         raise HTTPException(404, f"No submission from {student}.")
     reqs = await store.list_regrade_requests(course_handle, assignment_id, student=student)
     return {**_summary(sub, staff=True), "responses": sub.get("responses"), "review": sub.get("review"),
+            "staff_test": is_staff_test(sub, await staff_emails(store, course_handle)),
             "published": (sub.get("grade") or {}).get("published"),
             "changed_since_release": grade_review.changed_since_release(sub.get("grade")),
             "audit": await store.list_grade_audit(course_handle, assignment_id, student),
@@ -263,9 +286,10 @@ async def release_grades(course_handle: str, assignment_id: str, body: GradeRele
     if not schedule.graded(await _assignment(store, course_handle, assignment_id, staff=True)):
         raise HTTPException(409, "Practice assignments are not graded.")
     changed = []
+    staff = await staff_emails(store, course_handle)
     for s in await store.list_submissions(course_handle, assignment_id):
         g = s.get("grade")
-        if not g:
+        if not g or is_staff_test(s, staff):
             continue
         if body.release and (not g.get("released") or grade_review.changed_since_release(g)
                              or not g.get("published")):
@@ -360,9 +384,11 @@ async def accept_grades(course_handle: str, assignment_id: str, body: GradeAccep
         raise HTTPException(409, "Practice assignments are not graded.")
     wanted = {norm_email(e) for e in body.students} if body.students else None
     accepted, errors = [], []
+    staff = await staff_emails(store, course_handle)
     for s in await store.list_submissions(course_handle, assignment_id):
         g = s.get("grade")
-        if not g or (wanted is not None and s["student"] not in wanted) or g.get("reviewed"):
+        if (not g or (wanted is not None and s["student"] not in wanted) or g.get("reviewed")
+                or is_staff_test(s, staff)):
             continue
         if g.get("errors"):
             errors.append(s["student"])

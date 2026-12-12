@@ -130,13 +130,19 @@ export const api = {
   signOut: (s: Scope) => call<object>('signin', { ...s, action: 'signout' }),
 
   assignment: (s: Scope) =>
-    call<{ title: string; questions: Question[]; schedule?: string }>('assignment', s),
+    call<{ title: string; questions: Question[]; schedule?: string; staff_note?: string }>(
+      'assignment',
+      s
+    ),
   history: (s: Scope, questionId: string | null) =>
     call<{ turns: Turn[] }>('history', { ...s, question_id: questionId }),
   items: (notebook: object) =>
     call<{ items: Array<string | null> }>('items', { notebook }),
   submit: (s: Scope, notebook: object) =>
-    call<{ attempt?: number; blank?: string[] }>('submit', { ...s, notebook }),
+    call<{ attempt?: number; blank?: string[]; staff_test?: boolean }>('submit', {
+      ...s,
+      notebook
+    }),
   grade: (s: Scope) => call<{ submission: Submission | null }>('grade', s),
   regrade: (s: Scope, questionId: string, reason: string) =>
     call<RegradeRequest>('regrade', { ...s, question_id: questionId, reason }),

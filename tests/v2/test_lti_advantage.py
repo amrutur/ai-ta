@@ -486,3 +486,16 @@ def test_deep_link_carries_dates_and_practice_has_no_column(client, platform, re
     token = r.text.split('name="JWT" value="')[1].split('"')[0]
     [item] = jwt.decode(token, options={"verify_signature": False})[DL + "content_items"]
     assert item["submission"] == {"endDateTime": "2027-01-20T18:29:00Z"} and "lineItem" not in item
+
+
+def test_staff_test_submissions_never_reach_the_lms(client, platform, reg, lms, course, fdb):
+    # The instructor came in from the LMS too, so they have an LMS account; their
+    # own try of the assignment is still never released or sent.
+    a = student(client, platform, "stu-1", "a@iisc.ac.in")
+    graded(fdb, a, 6)
+    graded(fdb, "prof@iisc.ac.in", 9)
+    out = release(client)
+    assert out["released"] == [a] and out["lms"]["sent"] == [a]
+    r = client.post(f"/v2/courses/{CH}/assignments/{AID}/grades/lms-sync?all=true", headers=bearer("prof@iisc.ac.in"))
+    assert {"student": "prof@iisc.ac.in", "reason": "staff test submission"} in r.json()["skipped"]
+    assert [body["userId"] for _, body, _ in lms.scores] == ["stu-1", "stu-1"]

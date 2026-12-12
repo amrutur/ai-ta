@@ -213,6 +213,9 @@ async def publish_grades(store: Store, services: PlatformServices, ch: str, aid:
     async def one(sub: dict):
         email = sub["student"]
         member = await store.get_member(ch, email) or {}
+        if sub.get("staff_test") or member.get("role") in ("ta", "instructor"):
+            out["skipped"].append({"student": email, "reason": "staff test submission"})
+            return
         sub_id, iss = member.get("lti_sub"), member.get("lti_issuer")
         targets = [c for c in contexts if c["key"] in lineitems and c.get("issuer") == iss]
         if not sub_id or not targets:

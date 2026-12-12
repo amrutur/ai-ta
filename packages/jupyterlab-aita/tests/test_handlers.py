@@ -30,6 +30,7 @@ class FakeAita:
         self.submission = None
         self.min_panel: str | None = None   # "0.9.0": refuse older jupyterlab-aita, like the server
         self.client_headers: list[str] = []
+        self.role = "student"
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         path, method = req.url.path, req.method
@@ -73,7 +74,7 @@ class FakeAita:
             self.patched = json.loads(req.content)
             return httpx.Response(200, json={"due_at": self.patched.get("due_at")})
         if path == "/v2/courses/c1/assignments/hw1":
-            return httpx.Response(200, json={"title": "Homework 1", "questions": [
+            return httpx.Response(200, json={"title": "Homework 1", "your_role": self.role, "questions": [
                 {"id": "q1", "points": 2, "prompt": "DOF?"}, {"id": "q2", "points": 3, "prompt": "Jacobian?"}]})
         if path == "/v2/courses/c1/assignments/hw1/threads":
             return httpx.Response(200, json={"thread_id": f"t-{body.get('question_id') or 'general'}"})
@@ -234,6 +235,12 @@ async def test_assignment_history_grade(fake, post):
     a = await post("assignment")
     assert a["title"] == "Homework 1" and [q["id"] for q in a["questions"]] == ["q1", "q2"]
     assert a["schedule"] == ""                                   # a lab without dates
+    assert a["staff_note"] == ""                                 # a student
+    # Signing in again as someone else drops what the first account was shown.
+    await post("signin", action="signout")
+    fake.role = "instructor"
+    await post("signin", action="key", key="good-key")
+    assert "staff test" in (await post("assignment"))["staff_note"]
     assert (await post("history", question_id="q1"))["turns"][1] == {"role": "tutor", "text": "**hello**"}
     assert await post("grade") == {"submission": None}
 

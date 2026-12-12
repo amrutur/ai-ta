@@ -452,6 +452,8 @@ Stream protocol (`application/x-ndjson`): `start {thread_id, turn}`, then `heart
 - Results go to the submission's `grade`, are mirrored to v1's `Students/{email}/Notebooks/{aid}` marks document (without creating an implicit v1 membership), and are logged as a `grade` interaction event.
 - `POST .../grades/release` (instructor): students see their grade and feedback only after release (`GET .../submissions/me`). Release stores a copy of the grade that students and the LMS read; staff changes after it wait for the next release (§9.6). Phase 6 also pushes released grades to AGS: `scoreGiven`, `scoreMaximum`, `activityProgress: Completed`, and `gradingProgress: PendingManual` until release, then `FullyGraded`.
 
+- **Staff tests** (added after the staging dry run, 2026-12-12). TAs and instructors may submit, for example to try a lab from the panel. Such a submission is a *staff test*: it carries `staff_test: true`, and older ones are recognised by the submitter's course role. It can be graded and marked, and the submitter sees its grade at once in `submissions/me` (with no regrade requests). It is never released, accepted in bulk, sent to the LMS (`ags.publish_grades` skips it whichever route calls it) or counted with the students'. The submissions listing flags it (`staff_test`), and the console lists it after the students with a *Staff test* badge. The assignment response carries `your_role`; when that is staff, both panels show a warning under the title (`aita.schedule.staff_note`), the JupyterLab submit dialog repeats it, and the submit notice says so.
+
 ### 9.4 Assignment kinds and dates (phase 8d, as built)
 
 `src/v2/schedule.py` holds the rules; the fields live on the assignment document and survive a re-upload.

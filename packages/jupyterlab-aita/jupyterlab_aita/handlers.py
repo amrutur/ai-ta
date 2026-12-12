@@ -29,6 +29,7 @@ from aita import auth
 from aita.api import Client
 from aita.errors import AitaError
 from aita.schedule import note as schedule_note
+from aita.schedule import staff_note
 from aita.session import Session, Target, target_from
 from aita_format import detect_format
 from aita_format.cells import unwrap
@@ -245,7 +246,8 @@ class SignInHandler(BaseHandler):
 
 class AssignmentHandler(BaseHandler):
     """POST {target, metadata} -> {title, schedule, questions: [{id, points, prompt}]}; ``schedule``
-    is the kind and dates as one line (empty for a lab without dates)."""
+    is the kind and dates as one line (empty for a lab without dates); ``staff_note`` warns
+    course staff that what they submit is a staff test (empty for students)."""
 
     @tornado.web.authenticated
     @_handles
@@ -255,7 +257,7 @@ class AssignmentHandler(BaseHandler):
         qs = [{"id": q["id"], "points": q.get("points"), "prompt": q.get("prompt") or ""}
               for q in a.get("questions", [])]
         self.finish(json.dumps({"title": a.get("title") or s.target.assignment, "questions": qs,
-                                "schedule": schedule_note(a)}))
+                                "schedule": schedule_note(a), "staff_note": staff_note(a)}))
 
 
 class HistoryHandler(BaseHandler):

@@ -1048,3 +1048,28 @@ def test_student_submits_a_project_and_asks_the_tutor(page, server, world, clien
     page.click("form[data-composer] button:text-is('Send')")
     page.wait_for_selector("main .thread .turn.student:has-text('And then?')")
     assert page.errors == []
+
+
+def test_a_staff_test_is_labelled_and_left_out(page, server, world, client, llm):
+    """The instructor tried the lab from the panel: their submission is graded
+    but listed apart, not counted, and the release leaves it out."""
+    from tests.v2.test_threads import notebook
+    ch = world["ch"]
+    released_grade(client, ch)
+    base = f"/v2/courses/{ch}/assignments/hw1"
+    assert client.post(f"{base}/submissions", headers=bearer(PROF),
+                       json={"notebook": notebook(dof_answer="6", jac_answer=""), "client": "jupyter"}).status_code == 201
+    assert client.post(f"{base}/grade", headers=bearer(PROF), json={}).status_code == 200
+
+    sign_in(page, server, PROF)
+    page.goto(course_url(server, world, "/assignments/hw1"))
+    row = page.locator(f"tr[data-student='{PROF}']")
+    assert "Staff test" in row.inner_text() and "Never released" in row.inner_text()
+    summary = page.inner_text("main")
+    assert "1 of 1 student submitted" in summary and "1 staff test, not counted" in summary
+    assert page.locator("button:text-is('Release grades')").count() == 0     # the student's is already out
+    row.locator("a").first.click()
+    page.wait_for_selector("main .notice")
+    assert "A staff test" in page.inner_text("main .notice")
+    assert page.locator("button:text-is('Accept the AI grade')").count() == 0
+    assert page.errors == []

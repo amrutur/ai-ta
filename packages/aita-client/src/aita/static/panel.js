@@ -62,6 +62,9 @@ function render({ model, el: root }) {
         el("button", { class: "aita-link", onclick: () => send({ type: "signout" }) }, "sign out")) : null));
 
     if (model.get("schedule")) root.append(el("div", { class: "aita-schedule" }, model.get("schedule")));
+    if (model.get("staff_note") && state !== "signin" && state !== "waiting") {
+      root.append(el("div", { class: "aita-staff" }, model.get("staff_note")));
+    }
     if (model.get("error")) root.append(el("div", { class: "aita-error" }, model.get("error")));
 
     if (state === "signin" || state === "waiting") {
@@ -172,7 +175,7 @@ function render({ model, el: root }) {
   let regradeDraft = "";
 
   for (const k of ["state", "title", "user", "signin_url", "user_code", "questions", "selected", "turns",
-    "streaming", "notice", "error", "grade", "schedule"]) {
+    "streaming", "notice", "error", "grade", "schedule", "staff_note"]) {
     model.on(`change:${k}`, draw);
   }
   draw();

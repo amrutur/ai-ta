@@ -72,7 +72,8 @@ class Session:
 
     def use_token(self, tok: auth.Token) -> None:
         self.api = Client(self.target.server, tok.access_token, http=self.http)
-        self._ws, self._threads = None, {}
+        # Another account may see the assignment differently (staff see more).
+        self._ws, self._threads, self._assignment = None, {}, None
 
     def try_cached_token(self) -> bool:
         tok = auth.load_token(self.target.server)
@@ -91,6 +92,7 @@ class Session:
     def sign_out(self) -> None:
         auth.forget_token(self.target.server)
         self.api = None
+        self._ws, self._threads, self._assignment = None, {}, None
 
     def _need(self) -> Client:
         if self.api is None:

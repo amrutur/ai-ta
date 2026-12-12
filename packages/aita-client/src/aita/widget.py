@@ -21,6 +21,7 @@ import traitlets
 from aita import env
 from aita.errors import AitaError
 from aita.schedule import note as schedule_note
+from aita.schedule import staff_note
 from aita.session import Session
 
 _STATIC = pathlib.Path(__file__).parent / "static"
@@ -51,6 +52,7 @@ class Panel(anywidget.AnyWidget):
     error = traitlets.Unicode("").tag(sync=True)
     grade = traitlets.Dict({}).tag(sync=True)
     schedule = traitlets.Unicode("").tag(sync=True)        # kind and dates, one line
+    staff_note = traitlets.Unicode("").tag(sync=True)      # set when course staff are signed in
 
     def __init__(self, session: Session, **kw):
         super().__init__(**kw)
@@ -92,7 +94,7 @@ class Panel(anywidget.AnyWidget):
             self._run(self._connect_key, msg.get("key", ""))
         elif kind == "signout":
             self.session.sign_out()
-            self.user, self.turns, self.state = "", [], "signin"
+            self.user, self.turns, self.staff_note, self.state = "", [], "", "signin"
         elif kind == "select":
             self.selected = msg.get("qid") or GENERAL_ID
             self._run(self._load_history)
@@ -148,7 +150,9 @@ class Panel(anywidget.AnyWidget):
         self.user = me.get("email", "")
         self.questions = [{"id": GENERAL_ID, "label": "General"}] + [
             {"id": q["id"], "label": _qlabel(q)} for q in self.session.questions()]
-        self.schedule = schedule_note(self.session.assignment())
+        a = self.session.assignment()
+        self.schedule = schedule_note(a)
+        self.staff_note = staff_note(a)
         self.state = "ready"
         self._load_history()
         self._load_grade()
@@ -180,7 +184,8 @@ class Panel(anywidget.AnyWidget):
             r = self.session.submit(nb)
             blank = r.get("blank") or []
             self.notice = f"Submitted (attempt {r.get('attempt')})." + (
-                f" Unanswered: {', '.join(blank)}." if blank else "")
+                f" Unanswered: {', '.join(blank)}." if blank else "") + (
+                " This is a staff test: it is never released or counted." if r.get("staff_test") else "")
         finally:
             self.state = "ready"
         self._load_grade()
