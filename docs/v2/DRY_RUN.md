@@ -89,7 +89,7 @@ Mark each row *pass*, *fail* (with a line in Part C) or *skipped* (with a reason
 
 ### B3. Installing on a laptop (students)
 
-Follow the starter README, sections 1 to 4a. Do it on each OS:
+Follow the starter README, sections 1 to 4a (and 4b for VS Code). Do it on each OS:
 
 | # | OS | Pass when | Result |
 |---|---|---|---|
@@ -97,6 +97,7 @@ Follow the starter README, sections 1 to 4a. Do it on each OS:
 | 2 | macOS | same | |
 | 3 | Linux | same | |
 | 4 | Colab (any browser) | The downloaded notebook's setup cell installs the course packages and `aita-client`; the chat widget signs in | |
+| 5 | VS Code (any OS, after row 1, 2 or 3) | Starter README section 4b: the `cp260-2027` kernel is offered; Lab 0 runs; in a notebook downloaded from AI-TA, `aita.panel()` shows in VS Code's colours, signs in, asks and gets a streamed reply after a save, and submits; Source Control commits and syncs to the student's repository. Not tried yet | |
 
 Note how long the environment takes to create on each machine, and anything a student had to work out alone. Those notes go into the starter README.
 
